@@ -37,6 +37,7 @@ add_executable(unit_tests
   block_queue.cpp
   block_reward.cpp
   bls.cpp
+  bls381.cpp
   bulletproofs.cpp
   chacha.cpp
   checkpoints.cpp
