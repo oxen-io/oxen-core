@@ -48,6 +48,7 @@ extern "C" {
 #include "blockchain_db/blockchain_db.h"
 #include "blockchain_db/history.h"
 #include "blockchain_db/sqlite/rewards_db.h"
+#include "bls/bls381.h"
 #include "bls/bls_crypto.h"
 #include "checkpoints/checkpoints.h"
 #include "common/command_line.h"
@@ -1314,11 +1315,16 @@ bool core::init_service_keys() {
         if (std::memcmp(keys.pub.data(), keys.pub_ed25519.data(), 32))
             throw std::runtime_error{
                     "Internal error: unexpected primary pubkey and ed25519 pubkey mismatch"};
+
+        keys.key_bls381 = eth::bls381::derive_from_ed25519(keys.key_ed25519);
+        keys.pub_bls381 = eth::bls381::get_pubkey(keys.key_bls381);
     } else {
         keys.key.zero();
         keys.pub.zero();
         keys.key_bls.zero();
         keys.pub_bls.zero();
+        keys.key_bls381.zero();
+        keys.pub_bls381.zero();
     }
 
     auto style = fg(fmt::terminal_color::yellow) | fmt::emphasis::bold;
@@ -1337,6 +1343,7 @@ bool core::init_service_keys() {
     // .snode address is the ed25519 pubkey, encoded with base32z and with .snode appended:
     if (m_service_node) {
         log::info(globallogcat, style, "- bls: {:x}", keys.pub_bls);
+        log::info(globallogcat, style, "- bls381: {:x}", keys.pub_bls381);
         log::info(globallogcat, style, "- lokinet: {:a}.snode", keys.pub_ed25519);
     }
 

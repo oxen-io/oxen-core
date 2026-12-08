@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <oxenc/hex.h>
+#include <sodium/crypto_sign_ed25519.h>
 
 #include <array>
 #include <cstdint>
@@ -201,6 +202,85 @@ TEST(BLS381, keygen) {
         auto sk = eth::bls381::keygen(seed);
         EXPECT_EQ(oxenc::to_hex(sk.begin(), sk.end()), c.master_sk) << "seed " << c.seed;
     }
+}
+
+TEST(BLS381, derive_from_ed25519) {
+    // The expected input keying material, secret keys and public keys were computed independently
+    // of this code base, with Python's hashlib.blake2b, an implementation of ERC-2333's HKDF_mod_r
+    // and an affine implementation of G1 scalar multiplication and point compression.  The
+    // second and third seeds are those of RFC 8032's Ed25519 test vectors 1 and 2, whose public
+    // keys are published with them.
+    struct derive_case {
+        std::string_view seed;
+        std::string_view ed25519_pubkey;  // Empty where there is no published value.
+        std::string_view ikm;
+        std::string_view bls381_seckey;
+        std::string_view bls381_pubkey;
+    };
+    constexpr derive_case cases[] = {
+            {"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"sv,
+             ""sv,
+             "95b9943bf51f5cce8f785114682dc65625ceec97ef18be149bf023dd380676ff"sv,
+             "26eea380cb1a7316736951966ddf083254846b3d23e0d64885e4f0e45aa253ef"sv,
+             "b97d4a6942d2848977d6bfe8c9c39dc454bfa3bd1cde2afd0c0f8062dfeaa774"
+             "47c40bec7fa77daff6cd653e39c0191c"sv},
+            {"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"sv,
+             "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"sv,
+             "8dcfc6236758ad5ba30f568b4918001443d1c2d927980d9facf1c8a7a69dba06"sv,
+             "4cb54d9df8e3500b2745c33d207de802fa9d07330398d9b360df3ac01756f3e1"sv,
+             "8223ede8c88af0648ed32cd8f8362d279ebbc6b1f78e12ac73a26a2438965110"
+             "a00dbbec115fe69901d6aea808df361f"sv},
+            {"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"sv,
+             "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"sv,
+             "9319e1b38c10d44dd9545a41eb67d8802a74fc241d93a8ae3a270a88e05768dd"sv,
+             "6902efed3978347c0f20ce5d54af8a5fa21526c15898c99d3de94eb40264ad68"sv,
+             "ac4394ddd185f2feb9f9a4fcd28fcb070b77f9533f2aad8f082a090de4436d7b"
+             "80795351d5398ee8c763c6942f0c005d"sv},
+            {"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"sv,
+             ""sv,
+             "e578e6c27ec1bb2badaa3027f7b167697a6449d0130ae210f9b2dcbd4e36ba31"sv,
+             "30446c54068e81f7d966d41d9e568c5fb7d755186c8bac16a602241e40535e84"sv,
+             "955773d890d8bd87a769393182e58531c9731a305c88d96932519f510856bae2"
+             "79da9ede600a3a4a0af8f3b8ad6f858d"sv},
+    };
+
+    std::vector<eth::bls381_public_key> pubkeys;
+    for (const auto& c : cases) {
+        auto seed = tools::make_from_hex_guts<std::array<uint8_t, crypto_sign_ed25519_SEEDBYTES>>(
+                c.seed);
+        crypto::ed25519_public_key ed_pk;
+        crypto::ed25519_secret_key ed_sk;
+        crypto_sign_ed25519_seed_keypair(ed_pk.data(), ed_sk.data(), seed.data());
+
+        // A libsodium Ed25519 secret key is the seed followed by the public key.
+        ASSERT_EQ(oxenc::to_hex(ed_sk.begin(), ed_sk.begin() + seed.size()), c.seed);
+        ASSERT_EQ(oxenc::to_hex(ed_sk.begin() + seed.size(), ed_sk.end()), tools::hex_guts(ed_pk));
+        if (!c.ed25519_pubkey.empty()) {
+            ASSERT_EQ(tools::hex_guts(ed_pk), c.ed25519_pubkey);
+        }
+
+        auto ikm = tools::make_from_hex_guts<std::array<uint8_t, 32>>(c.ikm);
+        EXPECT_EQ(tools::hex_guts(eth::bls381::keygen(ikm)), c.bls381_seckey) << "seed " << c.seed;
+
+        auto sk = eth::bls381::derive_from_ed25519(ed_sk);
+        EXPECT_EQ(tools::hex_guts(sk), c.bls381_seckey) << "seed " << c.seed;
+        auto pk = eth::bls381::get_pubkey(sk);
+        EXPECT_EQ(pk, pubkey(c.bls381_pubkey)) << "seed " << c.seed;
+        pubkeys.push_back(pk);
+    }
+
+    // A seed that differs from the first case's in one bit also gives a different key.
+    auto seed = tools::make_from_hex_guts<std::array<uint8_t, crypto_sign_ed25519_SEEDBYTES>>(
+            cases[0].seed);
+    seed.back() ^= 1;
+    crypto::ed25519_public_key ed_pk;
+    crypto::ed25519_secret_key ed_sk;
+    crypto_sign_ed25519_seed_keypair(ed_pk.data(), ed_sk.data(), seed.data());
+    pubkeys.push_back(eth::bls381::get_pubkey(eth::bls381::derive_from_ed25519(ed_sk)));
+
+    for (size_t i = 0; i < pubkeys.size(); i++)
+        for (size_t j = i + 1; j < pubkeys.size(); j++)
+            EXPECT_NE(pubkeys[i], pubkeys[j]) << "seeds " << i << " and " << j;
 }
 
 TEST(BLS381, get_pubkey) {

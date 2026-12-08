@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crypto/crypto.h>
 #include <crypto/eth.h>
 
 #include <cstdint>
@@ -21,6 +22,16 @@ struct g2;
 /// draft-irtf-cfrg-bls-signature-04, which is the KeyGen of later drafts with the salt set to
 /// SHA256("BLS-SIG-KEYGEN-SALT-") and an empty key_info, and is also EIP-2333's derive_master_SK.
 bls381_secret_key keygen(std::span<const uint8_t, 32> ikm);
+
+/// Derives a service node's BLS12-381 secret key from its Ed25519 secret key.  The input keying
+/// material is BLAKE2b, with a 32-byte output, no key and an all-zero salt, of the 32-byte Ed25519
+/// seed (the first half of the 64-byte libsodium secret key) using the 16-byte personalization
+/// "SessionSN_BLS381"; the secret key is `keygen` of that input keying material.
+///
+/// Deriving the key means that a service node needs only its `key_ed25519` file: there is no
+/// separate BLS12-381 key file to generate, back up or lose.  Because the key is published as part
+/// of a service node's identity, this construction must never change.
+bls381_secret_key derive_from_ed25519(const crypto::ed25519_secret_key& ed25519_seckey);
 
 /// Obtains the public key (G1 point) of the given secret key.  Throws std::invalid_argument if the
 /// secret key is not a valid scalar (i.e. it is 0, or not less than the group order).

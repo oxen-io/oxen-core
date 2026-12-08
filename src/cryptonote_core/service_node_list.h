@@ -575,6 +575,11 @@ struct service_node_keys {
     /// staking contract.
     eth::bls_secret_key key_bls{};
     eth::bls_public_key pub_bls;
+
+    /// BLS12-381 keypair of this service node.  (Like the x25519 key this is not stored to disk; it
+    /// is derived from the ed25519 key by eth::bls381::derive_from_ed25519).
+    eth::bls381_secret_key key_bls381{};
+    eth::bls381_public_key pub_bls381;
 };
 
 // Caches the window of block entropy for deriving round 0 pulse quorums of blocks for forming pulse

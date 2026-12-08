@@ -1,6 +1,8 @@
 #include "bls381.h"
 
 #include <blst.h>
+#include <sodium/crypto_generichash_blake2b.h>
+#include <sodium/crypto_sign_ed25519.h>
 
 #include <stdexcept>
 
@@ -16,9 +18,15 @@ namespace {
 
     using blst_secret_scalar = crypto::sodium_cleared<blst_scalar>;
 
-    const uint8_t* dst_bytes(std::string_view dst) {
-        return reinterpret_cast<const uint8_t*>(dst.data());
+    const uint8_t* byte_data(std::string_view s) {
+        return reinterpret_cast<const uint8_t*>(s.data());
     }
+
+    // This is the BLAKE2b personalization of derive_from_ed25519, which keeps its hash of the
+    // Ed25519 seed distinct from every other BLAKE2b hash that might be computed of the same seed.
+    constexpr std::string_view ED25519_DERIVATION_PERSONALIZATION{"SessionSN_BLS381"};
+    static_assert(
+            ED25519_DERIVATION_PERSONALIZATION.size() == crypto_generichash_blake2b_PERSONALBYTES);
 
     // Describes the errors that blst_p1_uncompress and blst_p2_uncompress can return.
     std::string_view describe_decode_error(BLST_ERROR err) {
@@ -99,6 +107,22 @@ bls381_secret_key keygen(std::span<const uint8_t, 32> ikm) {
     return result;
 }
 
+bls381_secret_key derive_from_ed25519(const crypto::ed25519_secret_key& ed25519_seckey) {
+    // libsodium's Ed25519 secret key is the seed followed by the public key.
+    static_assert(sizeof(ed25519_seckey) == crypto_sign_ed25519_SECRETKEYBYTES);
+    crypto::cleared_array<uint8_t, crypto_generichash_blake2b_BYTES> ikm;
+    crypto_generichash_blake2b_salt_personal(
+            ikm.data(),
+            ikm.size(),
+            ed25519_seckey.data(),
+            crypto_sign_ed25519_SEEDBYTES,
+            nullptr,
+            0,
+            nullptr,
+            byte_data(ED25519_DERIVATION_PERSONALIZATION));
+    return keygen(ikm);
+}
+
 bls381_public_key get_pubkey(const bls381_secret_key& seckey) {
     auto sk = load_secret_key(seckey);
     blst_p1 pk;
@@ -112,7 +136,7 @@ bls381_signature sign(
         const bls381_secret_key& seckey, std::span<const uint8_t> msg, std::string_view dst) {
     auto sk = load_secret_key(seckey);
     blst_p2 hash;
-    blst_hash_to_g2(&hash, msg.data(), msg.size(), dst_bytes(dst), dst.size(), nullptr, 0);
+    blst_hash_to_g2(&hash, msg.data(), msg.size(), byte_data(dst), dst.size(), nullptr, 0);
     blst_p2 sig;
     blst_sign_pk_in_g1(&sig, &hash, &sk);
     bls381_signature result;
@@ -146,7 +170,7 @@ bool verify(
                    /*hash_or_encode=*/true,
                    msg.data(),
                    msg.size(),
-                   dst_bytes(dst),
+                   byte_data(dst),
                    dst.size(),
                    nullptr,
                    0) == BLST_SUCCESS;
