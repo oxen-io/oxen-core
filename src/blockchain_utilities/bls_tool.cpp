@@ -199,9 +199,10 @@ int main(int argc, char* argv[]) {
 
     if (cryptonote::network_type nettype = cryptonote::network_type_from_string(args.front());
         nettype != cryptonote::network_type::UNDEFINED) {
+        auto network = args.front();
         args.pop_front();
         if (args.empty())
-            return usage(args.front(), "verification message must follow network type");
+            return usage(network, "verification message must follow network type");
         auto msg_in = args.front();
         args.pop_front();
         verify.emplace();
