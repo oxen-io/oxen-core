@@ -58,27 +58,20 @@ Proof::Proof(
     }
 
     serialized_proof = bt_encode_uptime_proof(hardfork, nettype);
-    proof_hash = crypto::keccak(serialized_proof);
+    auto hash = crypto::keccak(serialized_proof);
 
     crypto_sign_detached(
-            sig_ed25519.data(),
-            nullptr,
-            proof_hash.data(),
-            proof_hash.size(),
-            keys.key_ed25519.data());
+            sig_ed25519.data(), nullptr, hash.data(), hash.size(), keys.key_ed25519.data());
 }
 
-// Deserialize from a btencoded string into our Proof instance
 Proof::Proof(
         cryptonote::hf hardfork,
         cryptonote::network_type nettype,
-        std::string_view serialized_proof) {
-
-    proof_hash = crypto::keccak(serialized_proof);
+        const cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request& req) {
 
     using namespace oxenc;
 
-    auto proof = oxenc::bt_dict_consumer{serialized_proof};
+    auto proof = oxenc::bt_dict_consumer{req.proof};
     // NB: we must consume in sorted key order
 
     pubkey_bls =
@@ -128,6 +121,12 @@ Proof::Proof(
     timestamp = proof.require<uint64_t>("t");
 
     version = proof.require<std::array<uint16_t, 3>>("v");
+
+    sig_ed25519 = tools::make_from_guts<crypto::ed25519_signature>(req.ed_sig);
+    auto hash = crypto::keccak(req.proof);
+    if (0 != crypto_sign_verify_detached(
+                     sig_ed25519.data(), hash.data(), hash.size(), pubkey_ed25519.data()))
+        throw std::runtime_error{"Ed25519 signature validation failed"};
 }
 
 crypto::public_key Proof::pubkey() const {

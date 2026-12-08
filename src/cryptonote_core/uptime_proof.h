@@ -14,8 +14,8 @@ namespace uptime_proof {
 // Class containing uptime proof details and serialization code.
 //
 // Note that members of this class are publicly exposed and non-const for convenience, but generally
-// should be treated as read-only (as changes will not propagate to the proof's hash and
-// serialization).
+// should be treated as read-only (as changes will not propagate to the proof's serialization or
+// signature).
 class Proof {
 
   public:
@@ -52,12 +52,6 @@ class Proof {
     // Non-consensus field: stores the current git version or release tag to assist debugging.
     std::string version_tag;
 
-    // The hash of the proof data, computed during construction as either the hash of the incoming
-    // proof data, or the hash of the outgoing serialized proof data.  This is only available for a
-    // freshly created proof (incoming or outgoing) but will not be available across restarts (i.e.
-    // this is not persisted in the blockchain db).
-    crypto::hash proof_hash = crypto::null<crypto::hash>;
-
     // For a proof we construct locally from fields, this contains the serialized proof info.  We
     // *don't* populate this for incoming proofs, or persist this to the db.
     std::string serialized_proof;
@@ -75,9 +69,13 @@ class Proof {
           std::array<uint16_t, 3> lokinet_version,
           const service_nodes::service_node_keys& keys);
 
+    // Deserializes a proof received from the network and verifies its signature against the
+    // Ed25519 pubkey that the proof contains.  `hardfork` is the hard fork in effect for the proof
+    // being received.  Throws if the proof cannot be parsed or its signature is not valid.
     Proof(cryptonote::hf hardfork,
           cryptonote::network_type nettype,
-          std::string_view serialized_proof);
+          const cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request& req);
+
     std::string bt_encode_uptime_proof(
             cryptonote::hf hardfork, cryptonote::network_type nettype) const;
 

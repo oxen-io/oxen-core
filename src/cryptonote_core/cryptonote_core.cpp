@@ -2414,7 +2414,7 @@ bool core::handle_uptime_proof(
         proof = std::make_unique<uptime_proof::Proof>(
                 get_network_version(m_nettype, blockchain.get_current_blockchain_height() - 1),
                 m_nettype,
-                req.proof);
+                req);
 
         // devnet/stagenet don't have storage server or lokinet, so these should be 0; everywhere
         // else they should be non-zero.
@@ -2429,11 +2429,10 @@ bool core::handle_uptime_proof(
         }
 
     } catch (const std::exception& e) {
-        log::warning(logcat, "Service node proof deserialization failed: {}", e.what());
+        log::warning(logcat, "Rejecting uptime proof: {}", e.what());
         return false;
     }
 
-    proof->sig_ed25519 = tools::make_from_guts<crypto::ed25519_signature>(req.ed_sig);
     crypto::x25519_public_key x_pkey{};
     auto pubkey = proof->pubkey();
     bool result = service_node_list.handle_uptime_proof(

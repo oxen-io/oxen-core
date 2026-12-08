@@ -6225,25 +6225,6 @@ bool service_node_list::handle_uptime_proof(
         return false;
     }
 
-    //
-    // Validate proof signature
-    //
-    assert(proof->proof_hash);  // This gets set during parsing of an incoming proof
-    const auto& hash = proof->proof_hash;
-
-    // Ed25519 signature verification
-    if (0 != crypto_sign_verify_detached(
-                     proof->sig_ed25519.data(),
-                     hash.data(),
-                     hash.size(),
-                     proof->pubkey_ed25519.data())) {
-        log::debug(
-                logcat,
-                "Rejecting uptime proof from {}: ed25519 signature validation failed",
-                proof->pubkey_ed25519);
-        return false;
-    }
-
     // BLS pubkey and verification: these only get sent during the HF20 transition; for HF21+ the
     // data will be stored in the SN registration data itself. BLS verification is reenabled from
     // HF22 onwards to detect nodes with mismatching BLS keys from their initial registration.
