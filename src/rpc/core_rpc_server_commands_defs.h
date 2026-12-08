@@ -2109,6 +2109,26 @@ struct GET_SERVICE_NODES : PUBLIC {
     } request;
 };
 
+/// RPC: service_node/get_all_uptime_proofs
+///
+/// Retrieves the latest uptime proof of every service node exactly as this daemon received it, so
+/// that the proofs, and the keys and signatures they carry, can be verified offline (such as with
+/// `oxen-bls --verify-bls-proofs-file`).  This is only available from a daemon started with
+/// `--keep-uptime-proofs`; any other daemon returns an error.
+///
+/// Inputs: none.
+///
+/// Outputs:
+/// - `status` -- generic RPC error code; "OK" means the request was successful.
+/// - `proofs` -- list of the latest proofs of the registered, fully funded service nodes.  A node
+///   is missing from the list until this daemon, running with `--keep-uptime-proofs`, receives a
+///   proof from it.  Each element is a dict containing:
+///   - `pubkey_ed25519` -- the service node's Ed25519 public key.
+///   - `pubkey_bls381` -- the service node's BLS12-381 public key, as given in the proof.  Omitted
+///     if the proof does not include one.
+///   - `proof` -- the bt-encoded proof.
+///   - `ed_sig` -- the Ed25519 signature sent alongside the proof.  Omitted from hard fork 23 on,
+///     when proofs are sent without one.
 struct GET_ALL_UPTIME_PROOFS : PUBLIC, NO_ARGS {
     static constexpr auto names() { return NAMES("get_all_uptime_proofs"); }
 };

@@ -89,8 +89,10 @@ class Proof {
     // Non-consensus field: stores the current git version or release tag to assist debugging.
     std::string version_tag;
 
-    // For a proof we construct locally from fields, this contains the serialized proof info.  We
-    // *don't* populate this for incoming proofs, or persist this to the db.
+    // The proof's bt-encoded dict, exactly as it is sent on the network.  This is set for a proof
+    // built locally, and for a proof received from the network when the daemon keeps raw proofs
+    // (--keep-uptime-proofs), which the database then stores along with sig_ed25519.  It is empty
+    // otherwise.
     std::string serialized_proof;
 
     Proof() = default;

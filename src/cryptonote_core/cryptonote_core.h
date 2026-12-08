@@ -582,6 +582,12 @@ class core final {
      */
     bool offline() const { return m_offline; }
 
+    /**
+     * @brief get whether the latest uptime proof of every service node is kept exactly as
+     * received (--keep-uptime-proofs)
+     */
+    bool keep_uptime_proofs() const { return m_keep_uptime_proofs; }
+
     // Initiates an asynchronous rewards signing request to the network's nodes and returns
     // immediately.  `callback` gets invoked once the requests are finished.
     void bls_rewards_request(
@@ -958,6 +964,7 @@ class core final {
     bool m_offline;
     bool m_pad_transactions;
     bool m_has_ip_check_disabled;
+    bool m_keep_uptime_proofs = false;
 
     // Recently seen proof filter for uptime proofs so that we can drop repeated proofs without
     // processing them.

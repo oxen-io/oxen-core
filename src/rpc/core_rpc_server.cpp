@@ -3248,37 +3248,28 @@ void core_rpc_server::invoke(GET_SERVICE_NODES& sns, rpc_context) {
 }
 
 void core_rpc_server::invoke(GET_ALL_UPTIME_PROOFS& req, rpc_context) {
+    if (!m_core.keep_uptime_proofs())
+        throw rpc_error{
+                ERROR_UPTIME_PROOFS_NOT_KEPT,
+                "Not available on this node: it was not started with --keep-uptime-proofs"};
+
     req.response["status"] = STATUS_OK;
-    req.response["proofs"] = json::array();
+    auto& proofs = (req.response["proofs"] = json::array());
 
-    m_core.service_node_list.for_each_proof(
-            [&req, this](const service_nodes::proof_info& proof_info) {
-                const auto& proof = *proof_info.proof;
-                if (!m_core.service_node_list.is_funded_service_node(proof.pubkey())) {
-                    log::debug(
-                            logcat,
-                            "have proof for non-funded service node {}, ignoring",
-                            proof.pubkey_ed25519);
-                    return;
-                }
-
-                if (proof.serialized_proof.empty()) {
-                    log::debug(
-                            logcat,
-                            "have yet to receive (and keep serialized) proof for {}",
-                            proof.pubkey_ed25519);
-                    return;
-                }
-                auto entry = json::object();
-                tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
-                entry_hex["proof"] = proof.serialized_proof;
-                entry_hex["pubkey"] = proof.pubkey_ed25519;
-                entry_hex["pubkey_ed25519"] = proof.pubkey_ed25519;
-                entry_hex["sig_ed25519"] = proof.sig_ed25519;
-                entry_hex["pubkey_bls"] = proof.pubkey_bls;
-                entry_hex["pop_bls"] = proof.pop_bls;
-                req.response["proofs"].push_back(std::move(entry));
-            });
+    m_core.service_node_list.for_each_proof([&](const service_nodes::proof_info& proof_info) {
+        const auto& proof = *proof_info.proof;
+        if (proof.serialized_proof.empty() ||
+            !m_core.service_node_list.is_funded_service_node(proof.pubkey()))
+            return;
+        auto& entry = proofs.emplace_back(json::object());
+        tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
+        entry_hex["pubkey_ed25519"] = proof.pubkey_ed25519;
+        if (proof.pubkey_bls381)
+            entry_hex["pubkey_bls381"] = proof.pubkey_bls381;
+        entry_hex["proof"] = proof.serialized_proof;
+        if (proof.sig_ed25519)
+            entry_hex["ed_sig"] = proof.sig_ed25519;
+    });
 }
 
 // Sets the "registered" or "recently_removed" key to the SN info or recently removed info,

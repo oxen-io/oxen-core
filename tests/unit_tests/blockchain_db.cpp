@@ -1638,6 +1638,8 @@ INSERT INTO sn_data VALUES (0, x'00');
 DROP TABLE trimmed_txes;
 ALTER TABLE blocks ADD COLUMN long_term_weight INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sn_proofs DROP COLUMN pubkey_bls381;
+ALTER TABLE sn_proofs DROP COLUMN proof;
+ALTER TABLE sn_proofs DROP COLUMN ed_sig;
 PRAGMA user_version = 1;
 )");
   }
@@ -1650,7 +1652,7 @@ PRAGMA user_version = 1;
   session::sqlite::Database raw{path};
   EXPECT_FALSE(raw.conn().table_exists("sn_data"));
   EXPECT_TRUE(raw.conn().table_exists("trimmed_txes"));
-  EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 7);
+  EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 8);
 }
 
 TEST(BlockchainSQLite, upgrade_from_v4)
@@ -1666,6 +1668,8 @@ TEST(BlockchainSQLite, upgrade_from_v4)
     session::sqlite::Database raw{path};
     raw.conn().sql.exec(R"(
 ALTER TABLE sn_proofs DROP COLUMN pubkey_bls381;
+ALTER TABLE sn_proofs DROP COLUMN proof;
+ALTER TABLE sn_proofs DROP COLUMN ed_sig;
 INSERT INTO sn_proofs VALUES
     (x'0000000000000000000000000000000000000000000000000000000000000001', 1700000000, 67305985, 22021, 22020, 22025, 0, 0, 0),
     (x'0000000000000000000000000000000000000000000000000000000000000002', 1700000000, 50463176, 22021, 22020, 22025, 0, 0, 0);
@@ -1684,7 +1688,7 @@ PRAGMA user_version = 4;
   EXPECT_EQ(
       raw.conn().prepared_get<int64_t>("SELECT ip FROM sn_proofs WHERE substr(pubkey, 32) = x'02'"),
       0xc8010203);
-  EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 7);
+  EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 8);
 }
 
 TEST(BlockchainSQLite, upgrade_from_v5)
@@ -1702,6 +1706,8 @@ TEST(BlockchainSQLite, upgrade_from_v5)
 ALTER TABLE blocks ADD COLUMN long_term_weight INTEGER NOT NULL DEFAULT 0;
 INSERT INTO properties (key, value) VALUES ('max_block_size', 600000);
 ALTER TABLE sn_proofs DROP COLUMN pubkey_bls381;
+ALTER TABLE sn_proofs DROP COLUMN proof;
+ALTER TABLE sn_proofs DROP COLUMN ed_sig;
 PRAGMA user_version = 5;
 )");
   }
@@ -1714,7 +1720,7 @@ PRAGMA user_version = 5;
       "SELECT 1 FROM pragma_table_info('blocks') WHERE name = 'long_term_weight'"));
   EXPECT_FALSE(raw.conn().prepared_maybe_get<int64_t>(
       "SELECT value FROM properties WHERE key = 'max_block_size'"));
-  EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 7);
+  EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 8);
 }
 
 TEST(BlockchainSQLite, upgrade_from_v6)
@@ -1732,7 +1738,11 @@ TEST(BlockchainSQLite, upgrade_from_v6)
   {
     // Version 6 didn't store the BLS12-381 pubkeys of proofs.
     session::sqlite::Database raw{path};
-    raw.conn().sql.exec("ALTER TABLE sn_proofs DROP COLUMN pubkey_bls381");
+    raw.conn().sql.exec(R"(
+ALTER TABLE sn_proofs DROP COLUMN pubkey_bls381;
+ALTER TABLE sn_proofs DROP COLUMN proof;
+ALTER TABLE sn_proofs DROP COLUMN ed_sig;
+)");
     raw.conn().prepared_exec(
         "INSERT INTO sn_proofs VALUES (?, 1700000000, 16909060, 22021, 22020, 22025, 11006001, "
         "2010000, 9011)",
@@ -1743,7 +1753,7 @@ TEST(BlockchainSQLite, upgrade_from_v6)
   ASSERT_NO_THROW(db.open(path, network_type::FAKECHAIN));
   {
     session::sqlite::Database raw{path};
-    EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 7);
+    EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 8);
   }
 
   service_nodes::proof_info got;
@@ -1762,6 +1772,147 @@ TEST(BlockchainSQLite, upgrade_from_v6)
   service_nodes::proof_info reloaded;
   ASSERT_TRUE(db.get_service_node_proof(pubkey, reloaded));
   EXPECT_EQ(reloaded.proof->pubkey_bls381, got.proof->pubkey_bls381);
+}
+
+TEST(BlockchainSQLite, upgrade_from_v7)
+{
+  temp_data_dir dir;
+  const auto path = dir.path / SQLITE_DB_FILENAME;
+  {
+    BlockchainSQLite db;
+    db.open(path, network_type::FAKECHAIN);
+  }
+  unsigned char pk[crypto_sign_PUBLICKEYBYTES], sk[crypto_sign_SECRETKEYBYTES];
+  crypto_sign_keypair(pk, sk);
+  crypto::public_key pubkey;
+  std::memcpy(&pubkey, pk, sizeof(pubkey));
+  const auto pubkey_bls381 =
+      eth::bls381::get_pubkey(eth::bls381::keygen(std::array<uint8_t, 32>{1}));
+  {
+    // Version 7 didn't store raw proofs.
+    session::sqlite::Database raw{path};
+    raw.conn().sql.exec(R"(
+ALTER TABLE sn_proofs DROP COLUMN proof;
+ALTER TABLE sn_proofs DROP COLUMN ed_sig;
+)");
+    raw.conn().prepared_exec(
+        "INSERT INTO sn_proofs VALUES (?, 1700000000, 16909060, 22021, 22020, 22025, 11006001, "
+        "2010000, 9011, ?)",
+        tools::span_guts(pubkey),
+        tools::span_guts(pubkey_bls381));
+    raw.conn().sql.exec("PRAGMA user_version = 7");
+  }
+  BlockchainSQLite db;
+  ASSERT_NO_THROW(db.open(path, network_type::FAKECHAIN));
+  {
+    session::sqlite::Database raw{path};
+    EXPECT_EQ(raw.conn().prepared_get<int>("PRAGMA user_version"), 8);
+  }
+
+  service_nodes::proof_info got;
+  ASSERT_TRUE(db.get_service_node_proof(pubkey, got));
+  EXPECT_EQ(got.timestamp, 1700000000);
+  EXPECT_EQ(got.proof->pubkey_bls381, pubkey_bls381);
+  EXPECT_TRUE(got.proof->serialized_proof.empty());
+  EXPECT_FALSE(got.proof->sig_ed25519);
+
+  got.proof->serialized_proof = "d1:ti1700000000ee";
+  {
+    db_wtxn_guard guard{db};
+    db.set_service_node_proof(pubkey, got);
+  }
+  service_nodes::proof_info reloaded;
+  ASSERT_TRUE(db.get_service_node_proof(pubkey, reloaded));
+  EXPECT_EQ(reloaded.proof->serialized_proof, got.proof->serialized_proof);
+}
+
+// With --keep-uptime-proofs a node's latest raw proof (the bt-encoded dict and, before
+// PROOF_BLS381, the Ed25519 signature sent alongside it) is stored in the node's row, which each
+// newer proof replaces.
+TEST(BlockchainSQLite, raw_uptime_proofs)
+{
+  temp_data_dir dir;
+  const auto path = dir.path / SQLITE_DB_FILENAME;
+  auto db = std::make_unique<BlockchainSQLite>();
+  db->open(path, network_type::FAKECHAIN);
+  auto reopen = [&] {
+    db->close();
+    db = std::make_unique<BlockchainSQLite>();
+    db->open(path, network_type::FAKECHAIN);
+  };
+  auto store = [&](const crypto::public_key& pubkey, const service_nodes::proof_info& proof) {
+    db_wtxn_guard guard{*db};
+    db->set_service_node_proof(pubkey, proof);
+  };
+  auto rows = [&] {
+    session::sqlite::Database raw{path};
+    return raw.conn().prepared_get<int64_t>("SELECT COUNT(*) FROM sn_proofs");
+  };
+
+  unsigned char pk[crypto_sign_PUBLICKEYBYTES], sk[crypto_sign_SECRETKEYBYTES];
+  crypto_sign_keypair(pk, sk);
+  crypto::public_key pubkey;
+  std::memcpy(&pubkey, pk, sizeof(pubkey));
+  crypto::ed25519_signature sig;
+  crypto_sign_detached(sig.data(), nullptr, pk, sizeof(pk), sk);
+
+  service_nodes::proof_info proof;
+  proof.timestamp = 1700000000;
+  proof.proof->public_ip = oxen::quic::ipv4{200, 1, 2, 3};
+  std::memcpy(proof.proof->pubkey_ed25519.data(), pk, sizeof(pk));
+  proof.proof->serialized_proof = "d1:ti1700000000ee";
+  proof.proof->sig_ed25519 = sig;
+  store(pubkey, proof);
+
+  reopen();
+  auto all = db->get_all_service_node_proofs();
+  ASSERT_EQ(all.size(), 1);
+  ASSERT_TRUE(all.count(pubkey));
+  EXPECT_EQ(all.at(pubkey).proof->serialized_proof, "d1:ti1700000000ee");
+  EXPECT_EQ(all.at(pubkey).proof->sig_ed25519, sig);
+
+  // A newer proof, sent without an outer signature as from PROOF_BLS381 on, replaces the old one
+  // in the same row.
+  proof.timestamp += 3600;
+  proof.proof->serialized_proof = "d1:ti1700003600ee";
+  proof.proof->sig_ed25519 = {};
+  store(pubkey, proof);
+  reopen();
+  all = db->get_all_service_node_proofs();
+  ASSERT_EQ(all.size(), 1);
+  EXPECT_EQ(rows(), 1);
+  EXPECT_EQ(all.at(pubkey).timestamp, proof.timestamp);
+  EXPECT_EQ(all.at(pubkey).proof->serialized_proof, "d1:ti1700003600ee");
+  EXPECT_FALSE(all.at(pubkey).proof->sig_ed25519);
+
+  // An outer signature is never stored without the proof it signs.
+  proof.proof->serialized_proof.clear();
+  proof.proof->sig_ed25519 = sig;
+  store(pubkey, proof);
+  service_nodes::proof_info got;
+  ASSERT_TRUE(db->get_service_node_proof(pubkey, got));
+  EXPECT_TRUE(got.proof->serialized_proof.empty());
+  EXPECT_FALSE(got.proof->sig_ed25519);
+
+  // Dropping the raw proofs (as at a startup without --keep-uptime-proofs) keeps the rest.
+  proof.proof->serialized_proof = "d1:ti1700003600ee";
+  store(pubkey, proof);
+  db->drop_raw_uptime_proofs();
+  reopen();
+  ASSERT_TRUE(db->get_service_node_proof(pubkey, got));
+  EXPECT_EQ(got.timestamp, proof.timestamp);
+  EXPECT_EQ(got.proof->public_ip, proof.proof->public_ip);
+  EXPECT_TRUE(got.proof->serialized_proof.empty());
+  EXPECT_FALSE(got.proof->sig_ed25519);
+
+  // Removing a node's proof removes its raw proof with it.
+  store(pubkey, proof);
+  {
+    db_wtxn_guard guard{*db};
+    EXPECT_TRUE(db->remove_service_node_proof(pubkey));
+  }
+  EXPECT_TRUE(db->get_all_service_node_proofs().empty());
+  EXPECT_EQ(rows(), 0);
 }
 
 TEST(BlockchainSQLite, own_write_transaction)

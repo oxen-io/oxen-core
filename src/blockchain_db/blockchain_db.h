@@ -1954,13 +1954,19 @@ class BlockchainDB {
     virtual std::unordered_map<crypto::public_key, service_nodes::proof_info>
     get_all_service_node_proofs() const = 0;
 
-    /// Creates or updates the proof data for a service node from a proof.
+    /// Creates or updates the proof data for a service node from a proof.  Backends with
+    /// sqlite_database() also store the raw proof, if the proof has one: its serialized_proof, and
+    /// its sig_ed25519 if that is set.
     virtual void set_service_node_proof(
             const crypto::public_key& pubkey, const service_nodes::proof_info& proof) = 0;
 
     /// Removes stored serialized proof sn data associated with the given pubkey.  Returns true if
     /// found, false if not found.
     virtual bool remove_service_node_proof(const crypto::public_key& pubkey) = 0;
+
+    /// Removes the raw proof (see set_service_node_proof) from every stored proof, keeping the
+    /// rest of each.  Backends that don't store raw proofs have nothing to remove.
+    virtual void drop_raw_uptime_proofs() {}
 
     // This function accepts an empty timestamps/difficulties array to fill, or
     // a prior timestamps/difficulties array that was filled by a previous call to

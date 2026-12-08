@@ -41,6 +41,6 @@ constexpr int16_t ERROR_WRONG_PARAM = -1, ERROR_TOO_BIG_HEIGHT = -2,
                   ERROR_UNSUPPORTED_RPC = -11, ERROR_MINING_TO_SUBADDRESS = -12,
                   ERROR_REGTEST_REQUIRED = -13, ERROR_BLS_SIG = -14, ERROR_NO_L2_TRACKER = -15,
                   ERROR_NOT_A_SERVICE_NODE = -16, ERROR_ID_NOT_FOUND = -17,
-                  ERROR_HISTORY_NOT_KEPT = -18;
+                  ERROR_HISTORY_NOT_KEPT = -18, ERROR_UPTIME_PROOFS_NOT_KEPT = -19;
 
 }  // namespace cryptonote::rpc

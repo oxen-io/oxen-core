@@ -225,6 +225,10 @@ static const command_line::arg_descriptor<std::string> arg_reorg_notify = {
         ""};
 static const command_line::arg_flag arg_keep_alt_blocks{
         "keep-alt-blocks", "Keep alternative blocks on restart"};
+static const command_line::arg_flag arg_keep_uptime_proofs{
+        "keep-uptime-proofs",
+        "Keep the latest uptime proof of every service node exactly as received, for the "
+        "get_all_uptime_proofs RPC.  Needs the sqlite blockchain database backend."};
 
 static const command_line::arg_descriptor<uint64_t> arg_store_quorum_history = {
         "store-quorum-history",
@@ -378,6 +382,7 @@ void core::init_options(boost::program_options::options_description& desc) {
     command_line::add_arg(desc, arg_block_notify);
     command_line::add_arg(desc, arg_reorg_notify);
     command_line::add_arg(desc, arg_keep_alt_blocks);
+    command_line::add_arg(desc, arg_keep_uptime_proofs);
 
     command_line::add_arg(desc, arg_store_quorum_history);
     command_line::add_arg(desc, arg_omq_quorumnet_public);
@@ -411,6 +416,7 @@ bool core::handle_command_line(const boost::program_options::variables_map& vm) 
     m_pad_transactions = get_arg(vm, arg_pad_transactions);
     m_offline = get_arg(vm, arg_offline);
     m_has_ip_check_disabled = get_arg(vm, arg_disable_ip_check);
+    m_keep_uptime_proofs = get_arg(vm, arg_keep_uptime_proofs);
     if (command_line::get_arg(vm, arg_test_drop_download) == true)
         test_drop_download();
 
@@ -1037,6 +1043,13 @@ std::unique_ptr<BlockchainDB> core::init_blockchain_db(
         log::error(logcat, "Unable to set up the blockchain database: {}", e.what());
         return nullptr;
     }
+    if (m_keep_uptime_proofs && backend != db_backend::sqlite) {
+        log::error(
+                globallogcat,
+                "--{} needs the sqlite blockchain database backend (--db-backend=sqlite)",
+                arg_keep_uptime_proofs.name);
+        return nullptr;
+    }
 
     folder /= db->get_db_name();
     log::info(globallogcat, "Loading {} blockchain from {} ...", to_string(backend), folder);
@@ -1146,6 +1159,9 @@ std::unique_ptr<BlockchainDB> core::init_blockchain_db(
                     history,
                     *complete);
     }
+
+    if (!m_keep_uptime_proofs && !db->is_read_only())
+        db->drop_raw_uptime_proofs();
 
     blockchain.set_user_options(
             blocks_threads, sync_on_blocks, sync_threshold, sync_mode, fast_sync);
@@ -2415,6 +2431,8 @@ bool core::handle_uptime_proof(
                 get_network_version(m_nettype, blockchain.get_current_blockchain_height() - 1),
                 m_nettype,
                 req);
+        if (m_keep_uptime_proofs)
+            proof->serialized_proof = req.proof;
 
         // devnet/stagenet don't have storage server or lokinet, so these should be 0; everywhere
         // else they should be non-zero.
