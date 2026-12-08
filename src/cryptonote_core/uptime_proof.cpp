@@ -7,6 +7,7 @@
 #include <oxenc/bt_producer.h>
 #include <version.h>
 
+#include "bls/bls381.h"
 #include "bls/bls_crypto.h"
 #include "service_node_list.h"
 
@@ -39,6 +40,7 @@ Proof::Proof(
         timestamp{static_cast<uint64_t>(time(nullptr))},
         pubkey_ed25519{keys.pub_ed25519},
         pubkey_bls{keys.pub_bls},
+        pubkey_bls381{keys.pub_bls381},
         l2_height{l2_height},
         public_ip{sn_public_ip},
         storage_https_port{sn_storage_https_port},
@@ -57,11 +59,13 @@ Proof::Proof(
                 &crypto::null<eth::address>);
     }
 
-    serialized_proof = bt_encode_uptime_proof(hardfork, nettype);
-    auto hash = crypto::keccak(serialized_proof);
+    serialized_proof = bt_encode_uptime_proof(nettype, keys);
 
-    crypto_sign_detached(
-            sig_ed25519.data(), nullptr, hash.data(), hash.size(), keys.key_ed25519.data());
+    if (hardfork < feature::PROOF_BLS381) {
+        auto hash = crypto::keccak(serialized_proof);
+        crypto_sign_detached(
+                sig_ed25519.data(), nullptr, hash.data(), hash.size(), keys.key_ed25519.data());
+    }
 }
 
 Proof::Proof(
@@ -73,6 +77,14 @@ Proof::Proof(
 
     auto proof = oxenc::bt_dict_consumer{req.proof};
     // NB: we must consume in sorted key order
+
+    // A proof carries its BLS12-381 pubkey ("B") and the "~" and "~B" signatures that follow "v"
+    // either all together or not at all.
+    auto bls381 = proof.maybe<std::string_view>("B");
+    if (bls381)
+        pubkey_bls381 = tools::make_from_guts<eth::bls381_public_key>(*bls381);
+    else if (hardfork >= feature::PROOF_BLS381)
+        throw std::runtime_error{"BLS12-381 pubkey missing from proof"};
 
     pubkey_bls =
             tools::make_from_guts<eth::bls_public_key>(proof.require<std::string_view>("bk"sv));
@@ -122,11 +134,43 @@ Proof::Proof(
 
     version = proof.require<std::array<uint16_t, 3>>("v");
 
-    sig_ed25519 = tools::make_from_guts<crypto::ed25519_signature>(req.ed_sig);
-    auto hash = crypto::keccak(req.proof);
-    if (0 != crypto_sign_verify_detached(
-                     sig_ed25519.data(), hash.data(), hash.size(), pubkey_ed25519.data()))
-        throw std::runtime_error{"Ed25519 signature validation failed"};
+    if (bls381) {
+        proof.require_signature(
+                "~",
+                [this](std::span<const unsigned char> msg, std::span<const unsigned char> sig) {
+                    if (sig.size() != sizeof(crypto::ed25519_signature) ||
+                        0 != crypto_sign_verify_detached(
+                                     sig.data(), msg.data(), msg.size(), pubkey_ed25519.data()))
+                        throw std::runtime_error{"Ed25519 proof signature validation failed"};
+                });
+        proof.require_signature(
+                "~B",
+                [this](std::span<const unsigned char> msg, std::span<const unsigned char> sig) {
+                    if (!eth::bls381::verify(
+                                tools::make_from_guts<eth::bls381_signature>(sig),
+                                pubkey_bls381,
+                                msg,
+                                BLS381_DST))
+                        throw std::runtime_error{"BLS12-381 proof signature validation failed"};
+                });
+        // Keys after "~B" are accepted and skipped, so that a later version can append another
+        // signature there (such as "~C") without nodes running this version rejecting the proof.
+        // The dict must still be the whole of the proof string.
+        proof.finish();
+    } else if (proof.skip_until("~") || proof.skip_until("~B")) {
+        throw std::runtime_error{"Proof signatures without a BLS12-381 pubkey"};
+    }
+
+    if (hardfork >= feature::PROOF_BLS381) {
+        if (!req.ed_sig.empty())
+            throw std::runtime_error{"Unexpected Ed25519 signature alongside the proof"};
+    } else {
+        sig_ed25519 = tools::make_from_guts<crypto::ed25519_signature>(req.ed_sig);
+        auto hash = crypto::keccak(req.proof);
+        if (0 != crypto_sign_verify_detached(
+                         sig_ed25519.data(), hash.data(), hash.size(), pubkey_ed25519.data()))
+            throw std::runtime_error{"Ed25519 signature validation failed"};
+    }
 }
 
 crypto::public_key Proof::pubkey() const {
@@ -151,15 +195,17 @@ bool Proof::contact_info_changed(const Proof& other) const {
     return fields(*this) != fields(other);
 }
 
-std::string Proof::bt_encode_uptime_proof(hf hardfork, cryptonote::network_type nettype) const {
-    // NOTE: New fields can be added to the encoded proof without breaking older clients (i.e. no
-    // need to hardfork-gate additions): the signature applies over the entire encoded proof, not
-    // just known fields in that proof.  Older clients simply ignore extra fields that they don't
-    // understand.
+std::string Proof::bt_encode_uptime_proof(
+        cryptonote::network_type nettype, const service_nodes::service_node_keys& keys) const {
+    // NOTE: New fields can be added to the encoded proof without a hard fork, because receivers
+    // ignore fields that they don't know about.  A new field's key must sort before "~", so that
+    // both of the signatures appended at the end cover it; only further signatures belong after
+    // them.
 
     // NB: must append in ascii order
     oxenc::bt_dict_producer proof;
 
+    proof.append("B", tools::view_guts(pubkey_bls381));
     proof.append("bk", tools::view_guts(pubkey_bls));
     proof.append("bp", tools::view_guts(pop_bls));
     if (nettype != cryptonote::network_type::MAINNET)
@@ -175,14 +221,23 @@ std::string Proof::bt_encode_uptime_proof(hf hardfork, cryptonote::network_type 
     proof.append("sv", storage_server_version);
     proof.append("t", timestamp);
     proof.append("v", version);
+    proof.append_signature("~", [&keys](std::span<const unsigned char> msg) {
+        crypto::ed25519_signature sig;
+        crypto_sign_detached(sig.data(), nullptr, msg.data(), msg.size(), keys.key_ed25519.data());
+        return sig;
+    });
+    proof.append_signature("~B", [&keys](std::span<const unsigned char> msg) {
+        return eth::bls381::sign(keys.key_bls381, msg, BLS381_DST);
+    });
     return std::move(proof).str();
 }
 
-cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request Proof::generate_request(hf hardfork) const {
+cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request Proof::generate_request() const {
     cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request request;
     assert(!serialized_proof.empty());
     request.proof = serialized_proof;
-    request.ed_sig = tools::view_guts(sig_ed25519);
+    if (sig_ed25519)
+        request.ed_sig = tools::view_guts(sig_ed25519);
 
     return request;
 }
@@ -194,6 +249,7 @@ inline constexpr static auto proof_tuple(const Proof& p) {
             p.sig_ed25519,
             p.pubkey_bls,
             p.pop_bls,
+            p.pubkey_bls381,
             p.public_ip,
             p.storage_https_port,
             p.storage_omq_port,

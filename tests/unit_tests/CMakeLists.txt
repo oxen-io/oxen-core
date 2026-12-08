@@ -89,6 +89,7 @@ add_executable(unit_tests
   test_protocol_pack.cpp
   threadpool.cpp
   unbound.cpp
+  uptime_proof.cpp
   uri.cpp
   varint.cpp
   ringct.cpp

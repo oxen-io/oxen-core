@@ -2357,7 +2357,7 @@ bool core::submit_uptime_proof() {
                 m_quorumnet_port,
                 srouter_version,
                 lokinet_version);
-        auto req = proof.generate_request(hf_version);
+        auto req = proof.generate_request();
         relayed = get_protocol()->relay_uptime_proof(req, std::nullopt);
 
         if (relayed)
