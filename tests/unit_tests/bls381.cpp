@@ -295,6 +295,58 @@ TEST(BLS381, get_pubkey) {
     EXPECT_THROW(eth::bls381::get_pubkey(r), std::invalid_argument);
 }
 
+TEST(BLS381, uncompress) {
+    // The coordinates of the G1 generator (whose compressed encoding is the public key of secret
+    // key 1) are the ones published in the definition of BLS12-381.  The others were computed in
+    // affine coordinates as SK * G with independent Python code, which also checked that each point
+    // satisfies y^2 = x^3 + 4 (mod p) and compresses to the expected public key.
+    struct uncompress_case {
+        std::string_view pk, x, y;
+    };
+    const uncompress_case cases[] = {
+            {"97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac58"
+             "6c55e83ff97a1aeffb3af00adb22c6bb"sv,
+             "17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac58"
+             "6c55e83ff97a1aeffb3af00adb22c6bb"sv,
+             "08b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3ed"
+             "d03cc744a2888ae40caa232946c5e7e1"sv},
+            {PK_A,
+             "0491d1b0ecd9bb917989f0e74f0dea0422eac4a873e5e2644f368dffb9a6e20f"
+             "d6e10c1b77654d067c0618f6e5a7f79a"sv,
+             "17cd7061575d3e8034fcea62adaa1a3bc38dca4b50e4c5c01d04dd78037c9cee"
+             "914e17944ea99e7ad84278e5d49f36c4"sv},
+            {PK_B,
+             "1301803f8b5ac4a1133581fc676dfedc60d891dd5fa99028805e5ea5b08d3491"
+             "af75d0707adab3b70c6a6a580217bf81"sv,
+             "0e4efa61b558d043cd3fed5c44ac75415de0d032586fecb22acbb67d508cde9f"
+             "9536a7609d69c1d6e60450843e4ec59a"sv},
+            {PK_C,
+             "153d21a4cfd562c469cc81514d4ce5a6b577d8403d32a394dc265dd190b47fa9"
+             "f829fdd7963afdf972e5e77854051f6f"sv,
+             "14e22fd412a826a329fb40cbdc01b5e4e2f931ed84d8e45932ec62a039f9d61a"
+             "9dbf2c6eedc5db6fa585b6e0bdde100c"sv},
+    };
+    for (const auto& c : cases) {
+        auto coords = eth::bls381::uncompress(pubkey(c.pk));
+        EXPECT_EQ(oxenc::to_hex(coords.x.begin(), coords.x.end()), c.x) << c.pk;
+        EXPECT_EQ(oxenc::to_hex(coords.y.begin(), coords.y.end()), c.y) << c.pk;
+    }
+
+    EXPECT_EQ(
+            invalid_argument_message([] { eth::bls381::uncompress(pubkey(INFINITY_PK)); }),
+            "Invalid BLS12-381 public key: point at infinity");
+    EXPECT_EQ(
+            invalid_argument_message([] { eth::bls381::uncompress(pubkey(NOT_IN_G1)); }),
+            "Invalid BLS12-381 public key: point not in G1");
+    EXPECT_EQ(
+            invalid_argument_message([] {
+                eth::bls381::uncompress(
+                        pubkey("8123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                               "0123456789abcdef0123456789abcde0"sv));
+            }),
+            "Invalid BLS12-381 public key: point not on curve");
+}
+
 TEST(BLS381, sign) {
     struct sign_case {
         std::string_view file, sk, msg, sig;

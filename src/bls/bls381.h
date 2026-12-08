@@ -3,6 +3,7 @@
 #include <crypto/crypto.h>
 #include <crypto/eth.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -36,6 +37,22 @@ bls381_secret_key derive_from_ed25519(const crypto::ed25519_secret_key& ed25519_
 /// Obtains the public key (G1 point) of the given secret key.  Throws std::invalid_argument if the
 /// secret key is not a valid scalar (i.e. it is 0, or not less than the group order).
 bls381_public_key get_pubkey(const bls381_secret_key& seckey);
+
+/// The size of an element of BLS12-381's base field, such as a coordinate of a point, encoded as a
+/// big-endian integer.
+inline constexpr size_t FIELD_ELEMENT_SIZE = 48;
+
+/// Holds the affine coordinates of a public key's G1 point, each encoded as a big-endian integer.
+struct pubkey_coordinates {
+    std::array<uint8_t, FIELD_ELEMENT_SIZE> x;
+    std::array<uint8_t, FIELD_ELEMENT_SIZE> y;
+};
+
+/// Returns the affine coordinates of the given public key's point, which is the form needed by a
+/// consumer that cannot decompress a public key itself, such as the rewards contract.  Throws
+/// std::invalid_argument if the public key is not a valid encoding of a point in G1 other than the
+/// point at infinity.
+pubkey_coordinates uncompress(const bls381_public_key& pubkey);
 
 /// Signs `msg` with the given secret key, returning the signature (G2 point).  `dst` is the domain
 /// separation tag used when hashing the message to G2.  Throws std::invalid_argument if the secret

@@ -46,14 +46,10 @@ namespace {
         return sk;
     }
 
-    // Decodes a public key for aggregation, throwing std::invalid_argument if it cannot be part of
-    // one.  blst_p1_uncompress rejects malformed encodings and points not on the curve, but accepts
-    // the point at infinity and points outside G1, so those are checked here.
-    //
-    // blst_aggregate_in_g1 must not be used for this: it also accepts the 96-byte uncompressed
-    // encoding, selected by the flag bits of the first byte, and so reads past the end of a 48-byte
-    // key whose compression bit is clear.
-    blst_p1 aggregatable_pubkey(const bls381_public_key& pk) {
+    // Decodes a public key, throwing std::invalid_argument unless it is a point in G1 other than
+    // the point at infinity.  blst_p1_uncompress rejects malformed encodings and points not on the
+    // curve, but accepts the point at infinity and points outside G1, so those are checked here.
+    blst_p1_affine decode_pubkey(const bls381_public_key& pk) {
         blst_p1_affine affine;
         if (auto err = blst_p1_uncompress(&affine, pk.data()); err != BLST_SUCCESS)
             throw std::invalid_argument{
@@ -62,6 +58,17 @@ namespace {
             throw std::invalid_argument{"Invalid BLS12-381 public key: point at infinity"};
         if (!blst_p1_affine_in_g1(&affine))
             throw std::invalid_argument{"Invalid BLS12-381 public key: point not in G1"};
+        return affine;
+    }
+
+    // Decodes a public key for aggregation, throwing std::invalid_argument if it cannot be part of
+    // one.
+    //
+    // blst_aggregate_in_g1 must not be used for this: it also accepts the 96-byte uncompressed
+    // encoding, selected by the flag bits of the first byte, and so reads past the end of a 48-byte
+    // key whose compression bit is clear.
+    blst_p1 aggregatable_pubkey(const bls381_public_key& pk) {
+        auto affine = decode_pubkey(pk);
         blst_p1 p;
         blst_p1_from_affine(&p, &affine);
         return p;
@@ -129,6 +136,15 @@ bls381_public_key get_pubkey(const bls381_secret_key& seckey) {
     blst_sk_to_pk_in_g1(&pk, &sk);
     bls381_public_key result;
     blst_p1_compress(result.data(), &pk);
+    return result;
+}
+
+pubkey_coordinates uncompress(const bls381_public_key& pubkey) {
+    static_assert(sizeof(blst_fp) == FIELD_ELEMENT_SIZE);
+    auto affine = decode_pubkey(pubkey);
+    pubkey_coordinates result;
+    blst_bendian_from_fp(result.x.data(), &affine.x);
+    blst_bendian_from_fp(result.y.data(), &affine.y);
     return result;
 }
 
