@@ -1891,6 +1891,7 @@ static void append_printable_service_node_list_entry(
             auto ed_pk = entry.value("pubkey_ed25519", ""sv);
             fmt::print(stream, "{}Auxiliary Public Keys/Addresses:\n", indent2);
             fmt::print(stream, "{}BLS: {}\n", indent3, entry.value("pubkey_bls", ""sv));
+            fmt::print(stream, "{}BLS381: {}\n", indent3, entry.value("pubkey_bls381", ""sv));
             if (conf.HAVE_LOKINET || conf.HAVE_SESSION_ROUTER)
                 fmt::print(
                         stream,

@@ -2034,6 +2034,8 @@ void core_rpc_server::invoke(GET_SERVICE_NODE_STATUS& sns, rpc_context) {
         rhex["pubkey_ed25519"] = keys.pub_ed25519;
         rhex["pubkey_x25519"] = keys.pub_x25519;
         rhex["pubkey_bls"] = keys.pub_bls;
+        if (keys.pub_bls381)
+            rhex["pubkey_bls381"] = keys.pub_bls381;
     }
 }
 
@@ -2815,6 +2817,8 @@ void core_rpc_server::invoke(GET_SERVICE_KEYS& get_service_keys, rpc_context) {
     get_service_keys.response_hex["service_node_x25519_pubkey"] = keys.pub_x25519;
     if (keys.pub_bls)
         get_service_keys.response_hex["service_node_bls_pubkey"] = keys.pub_bls;
+    if (keys.pub_bls381)
+        get_service_keys.response_hex["service_node_bls381_pubkey"] = keys.pub_bls381;
     get_service_keys.response["is_service_node"] = m_core.service_node();
     get_service_keys.response["status"] = STATUS_OK;
 }
@@ -3021,6 +3025,8 @@ void core_rpc_server::fill_sn_response_entry(
                     "pubkey_x25519",
                     m_core.get_service_keys().pub_x25519);
             set_if_requested(reqed, binary, "pubkey_bls", m_core.get_service_keys().pub_bls);
+            if (const auto& pk = m_core.get_service_keys().pub_bls381)
+                set_if_requested(reqed, binary, "pubkey_bls381", pk);
         } else {
             if (proof.proof->public_ip != oxen::quic::ipv4{} || oxen10_compat_fields)
                 set_if_requested(
@@ -3058,6 +3064,8 @@ void core_rpc_server::fill_sn_response_entry(
             } else if (proof.proof->pubkey_bls) {
                 set_if_requested(reqed, binary, "pubkey_bls", proof.proof->pubkey_bls);
             }
+            if (proof.proof->pubkey_bls381)
+                set_if_requested(reqed, binary, "pubkey_bls381", proof.proof->pubkey_bls381);
         }
 
         auto system_now = std::chrono::system_clock::now();

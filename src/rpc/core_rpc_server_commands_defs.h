@@ -1812,6 +1812,8 @@ struct GET_SERVICE_NODE_REGISTRATION_CMD : RPC_COMMAND {
 /// - `service_node_x25519_pubkey` -- The daemon's x25519 auxiliary public key.
 /// - `service_node_bls_pubkey` -- The daemon's BLS auxiliary public key.  Will be omitted if not
 ///   running as a service node.
+/// - `service_node_bls381_pubkey` -- The daemon's BLS12-381 public key.  Will be omitted if not
+///   running as a service node.
 /// - `is_service_node` -- true/false indicating whether this daemon is configured and running in
 ///   service node mode.
 struct GET_SERVICE_KEYS : NO_ARGS {
@@ -2022,6 +2024,8 @@ struct GET_SERVICE_PRIVKEYS : NO_ARGS {
 ///     the `service_node_pubkey`.
 ///   - `pubkey_x25519` -- The service node's x25519 public key for auxiliary services (mainly
 ///     used for `quorumnet_port` and the `storage_lmq_port` OxenMQ encrypted connections).
+///   - `pubkey_bls381` -- The service node's BLS12-381 public key, as received in its last uptime
+///     proof.  Omitted if we have no uptime proof yet, or if the last one did not include it.
 ///   - `last_uptime_proof` -- The last time we received an uptime proof for this service node from
 ///     the network, in unix epoch time.  0 if we have never received one.
 ///   - `storage_server_reachable` -- True if this storage server is currently passing tests for the
