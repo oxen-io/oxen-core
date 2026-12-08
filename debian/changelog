@@ -1,3 +1,12 @@
+oxen (11.7.4-1) unstable; urgency=medium
+
+  * CI: build without an orig tarball
+  * Fix includes for fmt 12 and GCC 16
+  * Update session-deps for libzmq patches
+  * Rediff patches
+
+ -- Jason Rhinelander <jason@session.foundation>  Tue, 08 Dec 2026 12:14:43 -0400
+
 oxen (11.7.3-1+1) unstable; urgency=medium
 
   * Rebuild against current sid libraries
