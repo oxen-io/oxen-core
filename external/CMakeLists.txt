@@ -64,6 +64,44 @@ set(BUILD_DOC OFF CACHE BOOL "" FORCE)
 add_subdirectory(bn256 EXCLUDE_FROM_ALL)
 oxen_install_library(bn256)
 
+# blst is built here rather than through its build.sh, which turns on blst's ADX-only arithmetic
+# whenever the *build* host's CPU has ADX.  __BLST_PORTABLE__ instead compiles in both the ADX and
+# the plain x86-64 code paths and picks between them at load time, so that binaries built on new
+# CPUs still run on old ones.  Its assembly.S picks the right assembly flavour for the target with
+# the preprocessor, but only exists for x86-64 and ARM64: anywhere else blst has to be told to use
+# its C fallbacks.
+# blst's assembly.S is the only assembly source in the build, so the language is enabled here,
+# beside the target that needs it, rather than for the whole project.
+enable_language(ASM)
+add_library(blst STATIC EXCLUDE_FROM_ALL blst/src/server.c blst/build/assembly.S)
+target_include_directories(blst PUBLIC blst/bindings)
+target_compile_definitions(blst PRIVATE __BLST_PORTABLE__)
+# blst defines its exported functions with its internal types (such as POINTonE1 where blst.h has
+# blst_p1, or int where it has bool), so under LTO the compiler sees them as different types from
+# what callers pass, and GCC warns that the callers may be misoptimized under strict aliasing.
+# Leaving blst out of LTO keeps that boundary an ordinary function call.
+set_target_properties(blst PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+include(CheckSymbolExists)
+check_symbol_exists(__x86_64__ "" BLST_TARGET_X86_64)
+check_symbol_exists(__aarch64__ "" BLST_TARGET_AARCH64)
+if(NOT BLST_TARGET_X86_64 AND NOT BLST_TARGET_AARCH64)
+    target_compile_definitions(blst PRIVATE __BLST_NO_ASM__)
+endif()
+if(NOT MSVC)
+    # blst is written not to depend on libc at all, and its own build.sh and Rust build use
+    # -fno-builtin so that the compiler does not introduce library calls behind its back (such as
+    # turning its copy and zeroing loops into memcpy or memset calls).
+    target_compile_options(blst PRIVATE $<$<COMPILE_LANGUAGE:C>:-fno-builtin>)
+endif()
+if(BLST_TARGET_X86_64)
+    # The assembly uses legacy (non-VEX) SSE encodings, which pay an AVX-to-SSE transition penalty
+    # each time they run after AVX code has left the upper halves of the YMM registers dirty.  If
+    # the compiler targets a CPU with AVX (through its own default or through CMAKE_C_FLAGS) it may
+    # emit AVX in the C code that calls them, so AVX is turned off for blst's C code.
+    target_compile_options(blst PRIVATE $<$<COMPILE_LANGUAGE:C>:-mno-avx>)
+endif()
+oxen_install_library(blst)
+
 install(
     DIRECTORY boost
     DESTINATION include${OXEN_INSTALL_INCLUDEDIR_SUFFIX}
