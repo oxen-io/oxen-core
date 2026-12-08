@@ -1,3 +1,11 @@
+oxen (11.7.4-1~deb14) forky; urgency=medium
+
+  * Fix includes for fmt 12 and GCC 16
+  * Update session-deps for libzmq patches
+  * Rediff patches
+
+ -- Jason Rhinelander <jason@session.foundation>  Tue, 08 Dec 2026 12:14:46 -0400
+
 oxen (11.7.3-1~deb14+1) forky; urgency=medium
 
   * Rebuild against current forky libraries
