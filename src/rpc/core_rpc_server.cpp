@@ -68,6 +68,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_config.h"
+#include "cryptonote_core/bls381_registration.h"
 #include "cryptonote_core/oxen_name_system.h"
 #include "cryptonote_core/pulse.h"
 #include "cryptonote_core/service_node_rules.h"
@@ -2807,6 +2808,12 @@ void core_rpc_server::invoke(CONTRACT_REGISTRATION& rpc, rpc_context) {
     rpc.response_hex["bls_signature"] = response.proof_of_possession;
     rpc.response_hex["service_node_pubkey"] = response.sn_pubkey;
     rpc.response_hex["service_node_signature"] = response.ed_signature;
+
+    const auto bls381 = bls381_registration::sign(
+            m_core.get_nettype(), m_core.get_service_keys(), rpc.request.operator_address);
+    rpc.response_hex["bls381_pubkey"] = bls381.pubkey;
+    rpc.response_hex["bls381_signature"] = bls381.proof_of_possession;
+    rpc.response_hex["service_node_signature_v2"] = bls381.ed_signature_v2;
 }
 //------------------------------------------------------------------------------------------------------------------------------
 void core_rpc_server::invoke(GET_SERVICE_KEYS& get_service_keys, rpc_context) {

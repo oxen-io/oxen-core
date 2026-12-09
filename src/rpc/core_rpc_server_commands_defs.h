@@ -2596,9 +2596,22 @@ struct BLS_EXIT_LIQUIDATION_REQUEST : PUBLIC {
 /// - `bls_signature` -- A BLS "proof of possession" signature required for adding this SN to the
 ///   contract, signing the operator address and the two public keys (BLS and SN).  This is passed
 ///   to the contract as 4 integers, in the serviceNodeParams.sigs0 through .sigs3 parameters.
-/// - `operator_address` -- The operator's ethereum wallet address.  The BLS signature returned by
-///   this request will only be usable for a registration that has this address listed as the
-///   operator.
+/// - `bls381_pubkey` -- The node's BLS12-381 public key, for registration with the updated rewards
+///   contract, which takes it in place of `bls_pubkey`.  This is the affine coordinates X and Y of
+///   the key's point, each a 48-byte big-endian integer, concatenated (96 bytes).
+/// - `bls381_signature` -- A BLS12-381 "proof of possession" signature, for registration with the
+///   updated rewards contract, which takes it in place of `bls_signature`.  It signs the
+///   concatenation of the network's chain id (as a 32-byte big-endian integer), the rewards
+///   contract address, `bls381_pubkey`, the operator address and the service node's Ed25519
+///   pubkey, using the domain separation tag
+///   `SessionSN-Registration-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_`.  It is given as the affine
+///   coordinates of the signature's point in the order of the standard uncompressed serialization,
+///   X.c1, X.c0, Y.c1, Y.c0, each a 48-byte big-endian integer, concatenated (192 bytes).
+/// - `service_node_signature_v2` -- This service node's Ed25519 signature of its Ed25519 pubkey
+///   followed by `bls381_pubkey` (64 bytes), for registration with the updated rewards contract.
+/// - `operator_address` -- The operator's ethereum wallet address.  The `bls_signature` and
+///   `bls381_signature` returned by this request are only usable for a registration that has this
+///   address listed as the operator.
 struct CONTRACT_REGISTRATION : RPC_COMMAND {
     static constexpr auto names() { return NAMES("contract_registration"); }
 
