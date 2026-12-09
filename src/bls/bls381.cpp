@@ -74,9 +74,10 @@ namespace {
         return p;
     }
 
-    // Decodes a signature for aggregation; this is the G2 counterpart of aggregatable_pubkey, and
-    // avoids blst_aggregate_in_g2 for the same reason.
-    blst_p2 aggregatable_signature(const bls381_signature& sig) {
+    // Decodes a signature, throwing std::invalid_argument unless it is a point in G2 other than the
+    // point at infinity.  This is the G2 counterpart of decode_pubkey, with the same checks for the
+    // same reason.
+    blst_p2_affine decode_signature(const bls381_signature& sig) {
         blst_p2_affine affine;
         if (auto err = blst_p2_uncompress(&affine, sig.data()); err != BLST_SUCCESS)
             throw std::invalid_argument{
@@ -85,6 +86,13 @@ namespace {
             throw std::invalid_argument{"Invalid BLS12-381 signature: point at infinity"};
         if (!blst_p2_affine_in_g2(&affine))
             throw std::invalid_argument{"Invalid BLS12-381 signature: point not in G2"};
+        return affine;
+    }
+
+    // Decodes a signature for aggregation; this is the G2 counterpart of aggregatable_pubkey, and
+    // avoids blst_aggregate_in_g2 for the same reason.
+    blst_p2 aggregatable_signature(const bls381_signature& sig) {
+        auto affine = decode_signature(sig);
         blst_p2 p;
         blst_p2_from_affine(&p, &affine);
         return p;
@@ -145,6 +153,14 @@ pubkey_coordinates uncompress(const bls381_public_key& pubkey) {
     pubkey_coordinates result;
     blst_bendian_from_fp(result.data(), &affine.x);
     blst_bendian_from_fp(result.data() + FIELD_ELEMENT_SIZE, &affine.y);
+    return result;
+}
+
+signature_coordinates uncompress(const bls381_signature& signature) {
+    auto affine = decode_signature(signature);
+    signature_coordinates result;
+    static_assert(sizeof(result) == sizeof(blst_fp2) * 2);
+    blst_p2_affine_serialize(result.data(), &affine);
     return result;
 }
 

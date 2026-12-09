@@ -347,6 +347,115 @@ TEST(BLS381, uncompress) {
             "Invalid BLS12-381 public key: point not on curve");
 }
 
+TEST(BLS381, uncompress_signature) {
+    // The hash_to_G2 vectors are those of RFC 9380 for the suite BLS12381G2_XMD:SHA-256_SSWU_RO_,
+    // so unlike the other vectors they use the RFC's test tag rather than Ethereum's.  They give
+    // each coordinate of a point as its real (c0) part followed by its imaginary (c1) part, and
+    // are listed that way below; uncompress returns c1 before c0, which standard_order converts
+    // to.  Signing with the secret key 1 gives the hash of the message to G2 itself, so these
+    // vectors give the expected coordinates of a signature.
+    constexpr size_t ELEMENT_HEX = 2 * eth::bls381::FIELD_ELEMENT_SIZE;
+    auto standard_order = [](std::string_view c0_first) {
+        std::string result;
+        for (size_t coord = 0; coord < c0_first.size(); coord += 2 * ELEMENT_HEX) {
+            result += c0_first.substr(coord + ELEMENT_HEX, ELEMENT_HEX);
+            result += c0_first.substr(coord, ELEMENT_HEX);
+        }
+        return result;
+    };
+    constexpr auto HASH_TO_G2_DST = "QUUX-V01-CS02-with-BLS12381G2_XMD:SHA-256_SSWU_RO_"sv;
+    auto sk_1 = secret_key("0000000000000000000000000000000000000000000000000000000000000001"sv);
+    struct hash_case {
+        std::string_view file;
+        std::string msg;
+        std::string_view coords;
+    };
+    const hash_case cases[] = {
+            {"hash_to_G2__a54942c8e365f378.json"sv,
+             "",
+             "0141ebfbdca40eb85b87142e130ab689c673cf60f1a3e98d69335266f30d9b8d"
+             "4ac44c1038e9dcdd5393faf5c41fb78a"  // X.c0
+             "05cb8437535e20ecffaef7752baddf98034139c38452458baeefab379ba13dff"
+             "5bf5dd71b72418717047f5b0f37da03d"  // X.c1
+             "0503921d7f6a12805e72940b963c0cf3471c7b2a524950ca195d11062ee75ec0"
+             "76daf2d4bc358c4b190c0c98064fdd92"  // Y.c0
+             "12424ac32561493f3fe3c260708a12b7c620e7be00099a974e259ddc7d1f6395"
+             "c3c811cdd19f1e8dbf3e9ecfdcbab8d6"sv},  // Y.c1
+            {"hash_to_G2__7590bd067999bbfb.json"sv,
+             "abc",
+             "02c2d18e033b960562aae3cab37a27ce00d80ccd5ba4b7fe0e7a210245129dbe"
+             "c7780ccc7954725f4168aff2787776e6"  // X.c0
+             "139cddbccdc5e91b9623efd38c49f81a6f83f175e80b06fc374de9eb4b41dfe4"
+             "ca3a230ed250fbe3a2acf73a41177fd8"  // X.c1
+             "1787327b68159716a37440985269cf584bcb1e621d3a7202be6ea05c4cfe244a"
+             "eb197642555a0645fb87bf7466b2ba48"  // Y.c0
+             "00aa65dae3c8d732d10ecd2c50f8a1baf3001578f71c694e03866e9f3d49ac1e"
+             "1ce70dd94a733534f106d4cec0eddd16"sv},  // Y.c1
+            {"hash_to_G2__c938b486cf69e8f7.json"sv,
+             "abcdef0123456789",
+             "121982811d2491fde9ba7ed31ef9ca474f0e1501297f68c298e9f4c0028add35"
+             "aea8bb83d53c08cfc007c1e005723cd0"  // X.c0
+             "190d119345b94fbd15497bcba94ecf7db2cbfd1e1fe7da034d26cbba169fb396"
+             "8288b3fafb265f9ebd380512a71c3f2c"  // X.c1
+             "05571a0f8d3c08d094576981f4a3b8eda0a8e771fcdcc8ecceaf1356a6acf175"
+             "74518acb506e435b639353c2e14827c8"  // Y.c0
+             "0bb5e7572275c567462d91807de765611490205a941a5a6af3b1691bfe596c31"
+             "225d3aabdf15faff860cb4ef17c7c3be"sv},  // Y.c1
+            {"hash_to_G2__2782afaa8406d038.json"sv,
+             "a512_" + std::string(512, 'a'),
+             "01a6ba2f9a11fa5598b2d8ace0fbe0a0eacb65deceb476fbbcb64fd24557c2f4"
+             "b18ecfc5663e54ae16a84f5ab7f62534"  // X.c0
+             "11fca2ff525572795a801eed17eb12785887c7b63fb77a42be46ce4a34131d71"
+             "f7a73e95fee3f812aea3de78b4d01569"  // X.c1
+             "0b6798718c8aed24bc19cb27f866f1c9effcdbf92397ad6448b5c9db90d2b9da"
+             "6cbabf48adc1adf59a1a28344e79d57e"  // Y.c0
+             "03a47f8e6d1763ba0cad63d6114c0accbef65707825a511b251a660a9b399424"
+             "9ae4e63fac38b23da0c398689ee2ab52"sv},  // Y.c1
+    };
+    for (const auto& c : cases) {
+        auto sig = eth::bls381::sign(
+                sk_1, std::vector<uint8_t>(c.msg.begin(), c.msg.end()), HASH_TO_G2_DST);
+        auto coords = eth::bls381::uncompress(sig);
+        EXPECT_EQ(oxenc::to_hex(coords.begin(), coords.end()), standard_order(c.coords)) << c.file;
+    }
+
+    // The expected coordinates of the G2 generator are the expected output of the vector
+    // bls_g2mul_(1*g2=g2) in EIP-2537's assets/eip-2537/mul_G2_bls.json, without the 16 zero bytes
+    // that pad each element there to 64 bytes.  The generator's compressed encoding was computed
+    // with independent Python code from the coordinates that EIP-2537 lists.
+    constexpr auto G2_GENERATOR =
+            "93e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049"
+            "334cf11213945d57e5ac7d055d042b7e024aa2b2f08f0a91260805272dc51051"
+            "c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8"sv;
+    constexpr auto G2_GENERATOR_COORDS =
+            "024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d177"
+            "0bac0326a805bbefd48056c8c121bdb8"  // X.c0
+            "13e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049"
+            "334cf11213945d57e5ac7d055d042b7e"  // X.c1
+            "0ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c"
+            "923ac9cc3baca289e193548608b82801"  // Y.c0
+            "0606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab"
+            "3f370d275cec1da1aaa9075ff05f79be"sv;  // Y.c1
+    auto generator = eth::bls381::uncompress(signature(G2_GENERATOR));
+    EXPECT_EQ(
+            oxenc::to_hex(generator.begin(), generator.end()), standard_order(G2_GENERATOR_COORDS));
+
+    EXPECT_EQ(
+            invalid_argument_message([] { eth::bls381::uncompress(signature(INFINITY_SIG)); }),
+            "Invalid BLS12-381 signature: point at infinity");
+    EXPECT_EQ(
+            invalid_argument_message([] { eth::bls381::uncompress(signature(NOT_IN_G2)); }),
+            "Invalid BLS12-381 signature: point not in G2");
+    EXPECT_EQ(
+            invalid_argument_message([] {
+                eth::bls381::uncompress(signature(
+                        "8123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde0"sv));
+            }),
+            "Invalid BLS12-381 signature: point not on curve");
+}
+
 TEST(BLS381, sign) {
     struct sign_case {
         std::string_view file, sk, msg, sig;

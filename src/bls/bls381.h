@@ -73,6 +73,24 @@ struct pubkey_coordinates : crypto::bytes<2 * FIELD_ELEMENT_SIZE, true> {};
 /// the public key is not a valid encoding of a point in G1 other than the point at infinity.
 pubkey_coordinates uncompress(const bls381_public_key& pubkey);
 
+/// Holds the affine coordinates of a signature's G2 point, as produced by `uncompress`.
+struct signature_coordinates : crypto::bytes<4 * FIELD_ELEMENT_SIZE, true> {};
+
+/// Returns the affine coordinates of the given signature's point, which is the form needed by a
+/// consumer that cannot decompress a signature itself, such as the rewards contract.  Each
+/// coordinate is an element c0 + c1 * u of the quadratic extension field Fp2, and the result is
+/// X.c1 || X.c0 || Y.c1 || Y.c0, each a big-endian integer of FIELD_ELEMENT_SIZE bytes.  That is
+/// the order of the standard (Zcash) serialization, which the compressed encoding of a signature
+/// also uses, so every form of a signature that we produce puts c1 before c0.
+///
+/// The EIP-2537 precompiles take a G2 point differently: c0 before c1, with each element padded
+/// with leading zeros to 64 bytes.  A contract that passes this value to a precompile does both as
+/// it copies the elements into the precompile's input.
+///
+/// Throws std::invalid_argument if the signature is not a valid encoding of a point in G2 other
+/// than the point at infinity.
+signature_coordinates uncompress(const bls381_signature& signature);
+
 /// Signs `msg` with the given secret key, returning the signature (G2 point).  `dst` is the domain
 /// separation tag used when hashing the message to G2.  Throws std::invalid_argument if the secret
 /// key is not a valid scalar.
