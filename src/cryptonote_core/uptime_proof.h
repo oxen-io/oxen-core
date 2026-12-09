@@ -12,29 +12,10 @@ struct service_node_keys;
 
 namespace uptime_proof {
 
-// The domain separation tag of the BLS12-381 signature in an uptime proof.
-//
-// A domain separation tag is a fixed string that is mixed into the step of every BLS12-381
-// signature that hashes the message to a curve point, so that a signature made under one tag never
-// verifies under any other.  The same BLS12-381 key will also sign other kinds of message (such as
-// rewards, exits and registrations), and each kind must have its own tag so that the signature of
-// an uptime proof can never be used as the signature of one of those.
-//
-// The first part, `SessionSN-UptimeProof-V01`, is ours: it names the application (Session service
-// nodes), the purpose (uptime proofs) and the version of this signed message.
-//
-// The rest, `BLS12381G2_XMD:SHA-256_SSWU_RO_`, is the name that RFC 9380 gives to the
-// hash-to-curve suite that is used, which is the one that blst's hash to G2 implements:
-// - `BLS12381G2` says that the result is a point in the group G2 of the BLS12-381 curve.
-// - `XMD:SHA-256` says that the message is first expanded into uniformly random bytes by the RFC's
-//   expand_message_xmd function, using SHA-256.
-// - `SSWU` says that those bytes are mapped to a curve point by the simplified
-//   Shallue-van de Woestijne-Ulas map.
-// - `RO` says that this is the "random oracle" variant of the suite, whose output is uniformly
-//   distributed, rather than the cheaper `NU` ("nonuniform") variant, whose output is not.
-// Ending a tag with the suite name is the convention that the RFC recommends.  It is only a label:
-// the tag does not select the algorithm, so changing the suite name here would not change how the
-// message is hashed.
+// The domain separation tag of the BLS12-381 signature in an uptime proof.  Its first part,
+// `SessionSN-UptimeProof-V01`, names Session service nodes, uptime proofs and version 1 of the
+// signed proof.  The comment at the top of bls/bls381.h explains what a domain separation tag is,
+// why each kind of signed message has its own, and what the rest of this tag means.
 inline constexpr std::string_view BLS381_DST =
         "SessionSN-UptimeProof-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 

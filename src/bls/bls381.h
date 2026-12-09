@@ -12,6 +12,29 @@
 // These functions implement BLS signatures over BLS12-381, with public keys in G1 and signatures in
 // G2.  Messages are hashed to G2 with the RFC 9380 suite BLS12381G2_XMD:SHA-256_SSWU_RO_, using the
 // domain separation tag that the caller passes in.
+//
+// A domain separation tag is a fixed string that is mixed into the step of every BLS12-381
+// signature that hashes the message to a curve point, so that a signature made under one tag never
+// verifies under any other.  A service node's BLS12-381 key signs several kinds of message (such as
+// uptime proofs, registrations, rewards and exits), and each kind has its own tag so that the
+// signature of one kind can never be used as the signature of another.
+//
+// Each of our tags has two parts.  The first part, such as `SessionSN-UptimeProof-V01`, is ours: it
+// names the application (Session service nodes), the kind of message (here, uptime proofs) and the
+// version of that signed message.
+//
+// The rest, `BLS12381G2_XMD:SHA-256_SSWU_RO_`, is the name that RFC 9380 gives to the
+// hash-to-curve suite that is used, which is the one that blst's hash to G2 implements:
+// - `BLS12381G2` says that the result is a point in the group G2 of the BLS12-381 curve.
+// - `XMD:SHA-256` says that the message is first expanded into uniformly random bytes by the RFC's
+//   expand_message_xmd function, using SHA-256.
+// - `SSWU` says that those bytes are mapped to a curve point by the simplified
+//   Shallue-van de Woestijne-Ulas map.
+// - `RO` says that this is the "random oracle" variant of the suite, whose output is uniformly
+//   distributed, rather than the cheaper `NU` ("nonuniform") variant, whose output is not.
+// Ending a tag with the suite name is the convention that the RFC recommends.  It is only a label:
+// the tag does not select the algorithm, so changing the suite name in a tag would not change how
+// the message is hashed.
 namespace eth::bls381 {
 
 // The aggregators' points are only defined in bls381.cpp, which keeps blst.h out of this header:
