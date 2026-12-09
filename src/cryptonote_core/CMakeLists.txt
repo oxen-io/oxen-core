@@ -31,6 +31,7 @@ add_subdirectory(sesh_transition)
 
 oxen_add_library(cryptonote_core
   blockchain.cpp
+  bls381_registration.cpp
   cryptonote_core.cpp
   sesh_transition/sesh_transition.cpp
   service_node_rules.cpp
