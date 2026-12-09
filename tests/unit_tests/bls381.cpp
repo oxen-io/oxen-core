@@ -328,8 +328,8 @@ TEST(BLS381, uncompress) {
     };
     for (const auto& c : cases) {
         auto coords = eth::bls381::uncompress(pubkey(c.pk));
-        EXPECT_EQ(oxenc::to_hex(coords.x.begin(), coords.x.end()), c.x) << c.pk;
-        EXPECT_EQ(oxenc::to_hex(coords.y.begin(), coords.y.end()), c.y) << c.pk;
+        EXPECT_EQ(oxenc::to_hex(coords.begin(), coords.end()), std::string{c.x} + std::string{c.y})
+                << c.pk;
     }
 
     EXPECT_EQ(

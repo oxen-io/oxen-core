@@ -3,7 +3,6 @@
 #include <crypto/crypto.h>
 #include <crypto/eth.h>
 
-#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -65,16 +64,13 @@ bls381_public_key get_pubkey(const bls381_secret_key& seckey);
 /// big-endian integer.
 inline constexpr size_t FIELD_ELEMENT_SIZE = 48;
 
-/// Holds the affine coordinates of a public key's G1 point, each encoded as a big-endian integer.
-struct pubkey_coordinates {
-    std::array<uint8_t, FIELD_ELEMENT_SIZE> x;
-    std::array<uint8_t, FIELD_ELEMENT_SIZE> y;
-};
+/// Holds the affine coordinates of a public key's G1 point, as produced by `uncompress`.
+struct pubkey_coordinates : crypto::bytes<2 * FIELD_ELEMENT_SIZE, true> {};
 
-/// Returns the affine coordinates of the given public key's point, which is the form needed by a
-/// consumer that cannot decompress a public key itself, such as the rewards contract.  Throws
-/// std::invalid_argument if the public key is not a valid encoding of a point in G1 other than the
-/// point at infinity.
+/// Returns the affine coordinates of the given public key's point as X || Y, each a big-endian
+/// integer of FIELD_ELEMENT_SIZE bytes.  This is the form needed by a consumer that cannot
+/// decompress a public key itself, such as the rewards contract.  Throws std::invalid_argument if
+/// the public key is not a valid encoding of a point in G1 other than the point at infinity.
 pubkey_coordinates uncompress(const bls381_public_key& pubkey);
 
 /// Signs `msg` with the given secret key, returning the signature (G2 point).  `dst` is the domain

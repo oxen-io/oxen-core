@@ -137,11 +137,12 @@ std::string verify_proof_line(cryptonote::network_type nettype, std::string_view
                 "the listed BLS12-381 pubkey is not the proof's ({})"_format(proof.pubkey_bls381)};
 
     auto coords = eth::bls381::uncompress(proof.pubkey_bls381);
+    auto y_start = coords.begin() + eth::bls381::FIELD_ELEMENT_SIZE;
     return "{} {} {} {}"_format(
             proof.pubkey_ed25519,
             proof.pubkey_bls381,
-            oxenc::to_hex(coords.x.begin(), coords.x.end()),
-            oxenc::to_hex(coords.y.begin(), coords.y.end()));
+            oxenc::to_hex(coords.begin(), y_start),
+            oxenc::to_hex(y_start, coords.end()));
 }
 
 int verify_proofs_file(cryptonote::network_type nettype, std::string_view filename) {

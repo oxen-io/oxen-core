@@ -143,8 +143,8 @@ pubkey_coordinates uncompress(const bls381_public_key& pubkey) {
     static_assert(sizeof(blst_fp) == FIELD_ELEMENT_SIZE);
     auto affine = decode_pubkey(pubkey);
     pubkey_coordinates result;
-    blst_bendian_from_fp(result.x.data(), &affine.x);
-    blst_bendian_from_fp(result.y.data(), &affine.y);
+    blst_bendian_from_fp(result.data(), &affine.x);
+    blst_bendian_from_fp(result.data() + FIELD_ELEMENT_SIZE, &affine.y);
     return result;
 }
 
