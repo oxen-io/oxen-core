@@ -6175,50 +6175,31 @@ bool service_node_list::handle_uptime_proof(
         return false;
     }
 
+    using component =
+            std::tuple<std::string_view, bool, std::array<uint16_t, 3>, std::array<uint16_t, 3>>;
     for (auto const& min : MIN_UPTIME_PROOF_VERSIONS(blockchain.nettype())) {
-        if (vers >= min.hardfork_revision) {
-            if (proof->version < min.oxend) {
+        if (vers < min.hardfork_revision)
+            continue;
+
+        for (const auto& [name, have_component, ver, min_ver] : {
+                     // clang-format off
+                     component{"oxend", true, proof->version, min.oxend},
+                     component{"lokinet", netconf.HAVE_LOKINET, proof->lokinet_version, min.lokinet},
+                     component{"storage server", netconf.HAVE_STORAGE_SERVER, proof->storage_server_version, min.storage_server},
+                     component{"session router", netconf.HAVE_SESSION_ROUTER, proof->session_router_version, min.session_router},
+                     // clang-format on
+             }) {
+            if (have_component && ver < min_ver) {
                 log::debug(
                         logcat,
-                        "Rejecting uptime proof from {}: v{}+ oxend version is required for "
-                        "v{}.{}+ network proofs",
+                        "Rejecting uptime proof from {}: {} v{}+ is required for v{}.{}+ "
+                        "network proofs; proof contains v{}",
                         proof->pubkey_ed25519,
-                        tools::join(".", min.oxend),
+                        name,
+                        tools::join(".", min_ver),
                         static_cast<int>(vers.first),
-                        vers.second);
-                return false;
-            }
-            if (netconf.HAVE_LOKINET && proof->lokinet_version < min.lokinet) {
-                log::debug(
-                        logcat,
-                        "Rejecting uptime proof from {}: v{}+ lokinet version is required for "
-                        "v{}.{}+ network proofs",
-                        proof->pubkey_ed25519,
-                        tools::join(".", min.lokinet),
-                        static_cast<int>(vers.first),
-                        vers.second);
-                return false;
-            }
-            if (netconf.HAVE_STORAGE_SERVER && proof->storage_server_version < min.storage_server) {
-                log::debug(
-                        logcat,
-                        "Rejecting uptime proof from {}: v{}+ storage server version is "
-                        "required for v{}.{}+ network proofs",
-                        proof->pubkey_ed25519,
-                        tools::join(".", min.storage_server),
-                        static_cast<int>(vers.first),
-                        vers.second);
-                return false;
-            }
-            if (netconf.HAVE_SESSION_ROUTER && proof->storage_server_version < min.session_router) {
-                log::debug(
-                        logcat,
-                        "Rejecting uptime proof from {}: v{}+ storage server version is "
-                        "required for v{}.{}+ network proofs",
-                        proof->pubkey_ed25519,
-                        tools::join(".", min.storage_server),
-                        static_cast<int>(vers.first),
-                        vers.second);
+                        vers.second,
+                        tools::join(".", ver));
                 return false;
             }
         }
