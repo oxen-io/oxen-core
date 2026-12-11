@@ -104,23 +104,6 @@ bool PendingTransactionImpl::commit(std::string_view filename_, bool overwrite, 
                 throw std::runtime_error("Not enough signers to send multisig transaction");
             }
 
-            const bool tx_cold_signed = w->get_account().get_device().has_tx_cold_sign();
-            if (tx_cold_signed) {
-                std::unordered_set<size_t> selected_transfers;
-                for (const tools::wallet2::pending_tx& ptx : m_pending_tx) {
-                    for (size_t s : ptx.selected_transfers) {
-                        selected_transfers.insert(s);
-                    }
-                }
-
-                w->cold_tx_aux_import(m_pending_tx, m_tx_device_aux);
-                bool r = w->import_key_images(m_key_images, 0, selected_transfers);
-                if (!r) {
-                    throw std::runtime_error(
-                            "Cold sign transaction submit failed - key image sync fail");
-                }
-            }
-
             while (!m_pending_tx.empty()) {
                 auto& ptx = m_pending_tx.back();
                 w->commit_tx(ptx, blink);

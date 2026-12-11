@@ -30,7 +30,6 @@
 #pragma once
 
 #include "crypto/chacha.h"
-#include "crypto/cleared_string.h"
 #include "crypto/crypto.h"
 #include "cryptonote_basic/txtypes.h"
 #include "cryptonote_config.h"
@@ -51,25 +50,6 @@ class transaction_prefix;
 namespace hw {
 namespace log = oxen::log;
 
-class device_progress {
-  public:
-    virtual double progress() const { return 0; }
-    virtual bool indeterminate() const { return false; }
-};
-
-class i_device_callback {
-  public:
-    virtual void on_button_request(uint64_t code = 0) {}
-    virtual void on_button_pressed() {}
-    virtual std::optional<crypto::cleared_string> on_pin_request() { return std::nullopt; }
-    virtual std::optional<crypto::cleared_string> on_passphrase_request(bool& on_device) {
-        on_device = true;
-        return std::nullopt;
-    }
-    virtual void on_progress(const device_progress& event) {}
-    virtual ~i_device_callback() = default;
-};
-
 class device {
   protected:
     std::string name;
@@ -83,15 +63,7 @@ class device {
 
     virtual ~device() = default;
 
-    virtual bool is_hardware_device() const = 0;
     enum class mode { NONE, TRANSACTION_CREATE_REAL, TRANSACTION_CREATE_FAKE, TRANSACTION_PARSE };
-    enum class type { SOFTWARE = 0, LEDGER = 1 };
-
-    enum class protocol {
-        DEFAULT,
-        PROXY,  // Originally defined by Ledger
-        COLD,   // Originally defined by Trezor
-    };
 
     /* ======================================================================= */
     /*                              SETUP/TEARDOWN                             */
@@ -99,30 +71,11 @@ class device {
     virtual bool set_name(std::string_view name) = 0;
     virtual std::string get_name() const = 0;
 
-    // Optional; can be used to take an address parameter if required (e.g. Ledger TCP uses this
-    // to specify the TCP address).
-    virtual void set_address(std::string_view address) {}
-
-    virtual bool init() = 0;
-    virtual bool release() = 0;
-
-    virtual bool connect() = 0;
-    virtual bool disconnect() = 0;
-
     virtual bool set_mode(mode m) {
         mode_ = m;
         return true;
     }
     virtual mode get_mode() const { return mode_; }
-
-    virtual type get_type() const = 0;
-
-    virtual protocol device_protocol() const { return protocol::DEFAULT; };
-    virtual void set_callback(i_device_callback* callback) {};
-    virtual void set_derivation_path(const std::string& derivation_path) {};
-
-    virtual void set_pin(const crypto::cleared_string& pin) {}
-    virtual void set_passphrase(const crypto::cleared_string& passphrase) {}
 
     /* ======================================================================= */
     /*  LOCKER                                                                 */
@@ -134,8 +87,6 @@ class device {
     /* ======================================================================= */
     /*                             WALLET & ADDRESS                            */
     /* ======================================================================= */
-    virtual bool get_public_address(cryptonote::account_public_address& pubkey) = 0;
-    virtual bool get_secret_keys(crypto::secret_key& viewkey, crypto::secret_key& spendkey) = 0;
     virtual bool generate_chacha_key(
             const cryptonote::account_keys& keys, crypto::chacha_key& key, uint64_t kdf_rounds) = 0;
 
@@ -179,12 +130,6 @@ class device {
             const crypto::public_key& pub,
             const crypto::secret_key& sec,
             crypto::key_derivation& derivation) = 0;
-    virtual bool conceal_derivation(
-            crypto::key_derivation& derivation,
-            const crypto::public_key& tx_pub_key,
-            const std::vector<crypto::public_key>& additional_tx_pub_keys,
-            const crypto::key_derivation& main_derivation,
-            const std::vector<crypto::key_derivation>& additional_derivations) = 0;
     virtual bool derivation_to_scalar(
             const crypto::key_derivation& derivation,
             const size_t output_index,
@@ -314,32 +259,7 @@ class device {
             const rct::key& mu_C,
             rct::key& s) = 0;
 
-    // Retrieves the tx secret key from the device; this should only be called for staking
-    // transactions.  `key` will be whatever we got back from the device, but for hardware
-    // devices that value may be encrypted or null; this call should update it to the actual
-    // secret key value, if necessary.
-    virtual bool update_staking_tx_secret_key(crypto::secret_key& key) = 0;
-
     virtual bool close_tx() = 0;
-
-    virtual bool has_ki_cold_sync() const { return false; }
-    virtual bool has_tx_cold_sign() const { return false; }
-    virtual bool has_ki_live_refresh() const { return true; }
-    virtual bool compute_key_image(
-            const cryptonote::account_keys& ack,
-            const crypto::public_key& out_key,
-            const crypto::key_derivation& recv_derivation,
-            size_t real_output_index,
-            const cryptonote::subaddress_index& received_index,
-            cryptonote::keypair& in_ephemeral,
-            crypto::key_image& ki) {
-        return false;
-    }
-    virtual void computing_key_images(bool started) {};
-    virtual void set_network_type(cryptonote::network_type network_type) {}
-    virtual void display_address(
-            const cryptonote::subaddress_index& index,
-            const std::optional<crypto::hash8>& payment_id) {}
 
   protected:
     mode mode_ = mode::NONE;

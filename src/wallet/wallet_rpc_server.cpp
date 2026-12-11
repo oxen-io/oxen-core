@@ -1208,8 +1208,6 @@ TRANSFER_SPLIT::response wallet_rpc_server::invoke(TRANSFER_SPLIT::request&& req
 SIGN_TRANSFER::response wallet_rpc_server::invoke(SIGN_TRANSFER::request&& req) {
     require_open();
     SIGN_TRANSFER::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
     if (m_wallet->watch_only())
         throw wallet_rpc_error{
                 error_code::WATCH_ONLY, "command not supported by watch-only wallet"};
@@ -1250,8 +1248,6 @@ SIGN_TRANSFER::response wallet_rpc_server::invoke(SIGN_TRANSFER::request&& req) 
 DESCRIBE_TRANSFER::response wallet_rpc_server::invoke(DESCRIBE_TRANSFER::request&& req) {
     require_open();
     DESCRIBE_TRANSFER::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
     if (m_wallet->watch_only())
         throw wallet_rpc_error{
                 error_code::WATCH_ONLY, "command not supported by watch-only wallet"};
@@ -1404,8 +1400,6 @@ DESCRIBE_TRANSFER::response wallet_rpc_server::invoke(DESCRIBE_TRANSFER::request
 SUBMIT_TRANSFER::response wallet_rpc_server::invoke(SUBMIT_TRANSFER::request&& req) {
     require_open();
     SUBMIT_TRANSFER::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
 
     if (!oxenc::is_hex(req.tx_data_hex))
         throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse hex."};
@@ -2223,8 +2217,6 @@ GET_TRANSFER_BY_TXID::response wallet_rpc_server::invoke(GET_TRANSFER_BY_TXID::r
 EXPORT_OUTPUTS::response wallet_rpc_server::invoke(EXPORT_OUTPUTS::request&& req) {
     require_open();
     EXPORT_OUTPUTS::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
 
     res.outputs_data_hex = oxenc::to_hex(m_wallet->export_outputs_to_str(req.all));
 
@@ -2262,8 +2254,6 @@ EXPORT_TRANSFERS::response wallet_rpc_server::invoke(EXPORT_TRANSFERS::request&&
 IMPORT_OUTPUTS::response wallet_rpc_server::invoke(IMPORT_OUTPUTS::request&& req) {
     require_open();
     IMPORT_OUTPUTS::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
 
     if (!oxenc::is_hex(req.outputs_data_hex))
         throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse hex."};
@@ -2560,26 +2550,21 @@ CREATE_WALLET::response wallet_rpc_server::invoke(CREATE_WALLET::request&& req) 
         throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Invalid filename"};
     fs::path wallet_file =
             req.filename.empty() ? fs::path{} : m_wallet_dir / tools::utf8_path(req.filename);
-    if (!req.hardware_wallet) {
-        std::vector<std::string> languages;
-        crypto::ElectrumWords::get_language_list(languages, false);
-        std::vector<std::string>::iterator it;
-
+    std::vector<std::string> languages;
+    crypto::ElectrumWords::get_language_list(languages, false);
+    auto it = std::find(languages.begin(), languages.end(), req.language);
+    if (it == languages.end()) {
+        crypto::ElectrumWords::get_language_list(languages, true);
         it = std::find(languages.begin(), languages.end(), req.language);
-        if (it == languages.end()) {
-            crypto::ElectrumWords::get_language_list(languages, true);
-            it = std::find(languages.begin(), languages.end(), req.language);
-        }
-        if (it == languages.end())
-            throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Unknown language: " + req.language};
     }
+    if (it == languages.end())
+        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Unknown language: " + req.language};
     auto vm2 = password_arg_hack(req.password, m_vm);
     std::unique_ptr<tools::wallet2> wal = tools::wallet2::make_new(vm2, true, nullptr).first;
     if (!wal)
         throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to create wallet"};
 
-    if (!req.hardware_wallet)
-        wal->set_seed_language(req.language);
+    wal->set_seed_language(req.language);
 
     nlohmann::json req_params{{"height", 0}};
     try {
@@ -2588,11 +2573,7 @@ CREATE_WALLET::response wallet_rpc_server::invoke(CREATE_WALLET::request&& req) 
     } catch (...) {
     }
 
-    if (req.hardware_wallet)
-        wal->restore_from_device(
-                wallet_file, req.password, req.device_name.empty() ? "Ledger" : req.device_name);
-    else
-        wal->generate(wallet_file, req.password);
+    wal->generate(wallet_file, req.password);
 
     close_wallet(true);
     m_wallet = std::move(wal);

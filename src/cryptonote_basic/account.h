@@ -52,7 +52,6 @@ struct account_keys {
     void decrypt_viewkey(const crypto::chacha_key& key);
 
     hw::device& get_device() const;
-    void set_device(hw::device& hwdev);
 
   private:
     void xor_with_key_stream(const crypto::chacha_key& key);
@@ -68,8 +67,6 @@ class account_base {
             const crypto::secret_key& recovery_key = crypto::secret_key(),
             bool recover = false,
             bool two_random = false);
-    void create_from_device(const std::string& device_name);
-    void create_from_device(hw::device& hwdev);
     void create_from_keys(
             const cryptonote::account_public_address& address,
             const crypto::secret_key& spendkey,
@@ -88,8 +85,6 @@ class account_base {
             const crypto::hash8& payment_id, network_type nettype) const;
 
     hw::device& get_device() const { return m_keys.get_device(); }
-    void set_device(hw::device& hwdev) { m_keys.set_device(hwdev); }
-    void deinit();
 
     uint64_t get_createtime() const { return m_creation_timestamp; }
     void set_createtime(uint64_t val) { m_creation_timestamp = val; }

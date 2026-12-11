@@ -54,20 +54,6 @@ std::string device_default::get_name() const {
     return name;
 }
 
-bool device_default::init() {
-    return true;
-}
-bool device_default::release() {
-    return true;
-}
-
-bool device_default::connect() {
-    return true;
-}
-bool device_default::disconnect() {
-    return true;
-}
-
 /* ======================================================================= */
 /*  LOCKER                                                                 */
 /* ======================================================================= */
@@ -94,12 +80,6 @@ bool device_default::generate_chacha_key(
     data[sizeof(data) - 1] = cryptonote::hashkey::WALLET;
     crypto::generate_chacha_key(data.data(), sizeof(data), key, kdf_rounds);
     return true;
-}
-bool device_default::get_public_address(cryptonote::account_public_address& pubkey) {
-    throw std::runtime_error{"device function not supported: get_public_address"};
-}
-bool device_default::get_secret_keys(crypto::secret_key& viewkey, crypto::secret_key& spendkey) {
-    throw std::runtime_error{"device function not supported: get_secret_keys"};
 }
 /* ======================================================================= */
 /*                               SUB ADDRESS                               */
@@ -335,15 +315,6 @@ bool device_default::generate_ons_signature(
     return true;
 }
 
-bool device_default::conceal_derivation(
-        crypto::key_derivation& derivation,
-        const crypto::public_key& tx_pub_key,
-        const std::vector<crypto::public_key>& additional_tx_pub_keys,
-        const crypto::key_derivation& main_derivation,
-        const std::vector<crypto::key_derivation>& additional_derivations) {
-    return true;
-}
-
 /* ======================================================================= */
 /*                               TRANSACTION                               */
 /* ======================================================================= */
@@ -540,10 +511,6 @@ bool device_default::clsag_sign(
     sc_muladd(s0_add_z_mu_C.bytes, mu_C.bytes, z.bytes, s0_p_mu_P.bytes);
     sc_mulsub(s.bytes, c.bytes, s0_add_z_mu_C.bytes, a.bytes);
 
-    return true;
-}
-
-bool device_default::update_staking_tx_secret_key([[maybe_unused]] crypto::secret_key& key) {
     return true;
 }
 

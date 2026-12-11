@@ -72,7 +72,6 @@
 #include "cryptonote_core/service_node_list.h"
 #include "cryptonote_core/service_node_rules.h"
 #include "cryptonote_core/tx_sanity_check.h"
-#include "device/device_cold.hpp"
 #include "logging/oxen_logger.h"
 #include "mnemonics/electrum-words.h"
 #include "multisig/multisig.h"
@@ -320,14 +319,6 @@ namespace {
                 "kdf-rounds",
                 tools::wallet2::tr("Number of rounds for the key derivation function"),
                 1};
-        const command_line::arg_descriptor<std::string> hw_device = {
-                "hw-device", tools::wallet2::tr("HW device to use"), ""};
-        const command_line::arg_descriptor<std::string> hw_device_address = {
-                "hw-device-address", tools::wallet2::tr("HW device address, if required"), ""};
-        const command_line::arg_descriptor<std::string> hw_device_derivation_path = {
-                "hw-device-deriv-path",
-                tools::wallet2::tr("HW device wallet derivation path (e.g., SLIP-10)"),
-                ""};
         const command_line::arg_descriptor<std::string> tx_notify = {
                 "tx-notify",
                 "Run a program for each new incoming transaction, '%s' will be replaced by the "
@@ -393,10 +384,6 @@ namespace {
         // Deprecated:
         auto daemon_host = command_line::get_arg(vm, opts.daemon_host);
         auto daemon_port = command_line::get_arg(vm, opts.daemon_port);
-
-        auto device_name = command_line::get_arg(vm, opts.hw_device);
-        auto device_addr = command_line::get_arg(vm, opts.hw_device_address);
-        auto device_derivation_path = command_line::get_arg(vm, opts.hw_device_derivation_path);
 
         THROW_WALLET_EXCEPTION_IF(
                 !daemon_address.empty() && (!daemon_host.empty() || 0 != daemon_port),
@@ -485,9 +472,6 @@ namespace {
                 std::move(daemon_address), std::move(login), std::move(proxy), 0, trusted_daemon);
         auto ringdb_path = tools::utf8_path(command_line::get_arg(vm, opts.shared_ringdb_dir));
         wallet->set_ring_database(ringdb_path);
-        wallet->device_name(device_name);
-        wallet->device_address(device_addr);
-        wallet->device_derivation_path(device_derivation_path);
         wallet->m_long_poll_disabled = command_line::get_arg(vm, opts.disable_rpc_long_poll);
         wallet->m_http_client.set_https_client_cert(
                 command_line::get_arg(vm, opts.daemon_ssl_certificate),
@@ -1045,12 +1029,6 @@ namespace {
         return idx + extra;
     }
 
-    void setup_shim(hw::wallet_shim* shim, tools::wallet2* wallet) {
-        shim->get_tx_pub_key_from_received_outs = [wallet](const auto& td) {
-            return wallet->get_tx_pub_key_from_received_outs(td);
-        };
-    }
-
     bool get_pruned_tx(
             const nlohmann::json& entry, cryptonote::transaction& tx, crypto::hash& tx_hash) {
         std::string bd;
@@ -1231,36 +1209,6 @@ wallet_keys_unlocker::~wallet_keys_unlocker() {
     }
 }
 
-void wallet_device_callback::on_button_request(uint64_t code) {
-    if (wallet)
-        wallet->on_device_button_request(code);
-}
-
-void wallet_device_callback::on_button_pressed() {
-    if (wallet)
-        wallet->on_device_button_pressed();
-}
-
-std::optional<crypto::cleared_string> wallet_device_callback::on_pin_request() {
-    if (wallet)
-        return wallet->on_device_pin_request();
-    return std::nullopt;
-}
-
-std::optional<crypto::cleared_string> wallet_device_callback::on_passphrase_request(
-        bool& on_device) {
-    if (wallet)
-        return wallet->on_device_passphrase_request(on_device);
-    else
-        on_device = true;
-    return std::nullopt;
-}
-
-void wallet_device_callback::on_progress(const hw::device_progress& event) {
-    if (wallet)
-        wallet->on_device_progress(event);
-}
-
 wallet2::wallet2(network_type nettype, uint64_t kdf_rounds, bool unattended) :
         m_multisig_rescan_info(nullptr),
         m_multisig_rescan_k(nullptr),
@@ -1306,14 +1254,12 @@ wallet2::wallet2(network_type nettype, uint64_t kdf_rounds, bool unattended) :
                 crypto::null<crypto::public_key>, crypto::null<crypto::public_key>},
         m_subaddress_lookahead_major(SUBADDRESS_LOOKAHEAD_MAJOR),
         m_subaddress_lookahead_minor(SUBADDRESS_LOOKAHEAD_MINOR),
-        m_key_device_type(hw::device::type::SOFTWARE),
         m_ring_history_saved(false),
         m_ringdb(),
         m_last_block_reward(0),
         m_encrypt_keys_after_refresh(std::nullopt),
         m_decrypt_keys_lockers(0),
         m_unattended(unattended),
-        m_device_last_key_image_sync(0),
         m_offline(false),
         m_rpc_version(0) {}
 
@@ -1339,15 +1285,6 @@ std::vector<std::string> wallet2::has_deprecated_options(
     return warnings;
 }
 
-std::string wallet2::device_name_option(const boost::program_options::variables_map& vm) {
-    return command_line::get_arg(vm, options().hw_device);
-}
-
-std::string wallet2::device_derivation_path_option(
-        const boost::program_options::variables_map& vm) {
-    return command_line::get_arg(vm, options().hw_device_derivation_path);
-}
-
 void wallet2::init_options(
         boost::program_options::options_description& desc_params,
         boost::program_options::options_description& hidden_params) {
@@ -1370,9 +1307,6 @@ void wallet2::init_options(
     command_line::add_arg(desc_params, opts.password_file);
     command_line::add_arg(desc_params, opts.shared_ringdb_dir);
     command_line::add_arg(desc_params, opts.kdf_rounds);
-    command_line::add_arg(desc_params, opts.hw_device);
-    command_line::add_arg(desc_params, opts.hw_device_address);
-    command_line::add_arg(desc_params, opts.hw_device_derivation_path);
     command_line::add_arg(desc_params, opts.tx_notify);
     command_line::add_arg(desc_params, opts.offline);
     command_line::add_arg(desc_params, opts.disable_rpc_long_poll);
@@ -1597,30 +1531,6 @@ bool wallet2::get_multisig_seed(
         }
     }
 
-    return true;
-}
-//----------------------------------------------------------------------------------------------------
-bool wallet2::reconnect_device() {
-    bool r = true;
-    hw::device& hwdev = hw::get_device(m_device_name);
-    hwdev.set_name(m_device_name);
-    hwdev.set_address(m_device_address);
-    hwdev.set_network_type(m_nettype);
-    hwdev.set_derivation_path(m_device_derivation_path);
-    hwdev.set_callback(get_device_callback());
-    r = hwdev.init();
-    if (!r) {
-        log::error(logcat, "Could not init device");
-        return false;
-    }
-
-    r = hwdev.connect();
-    if (!r) {
-        log::error(logcat, "Could not connect to the device");
-        return false;
-    }
-
-    m_account.set_device(hwdev);
     return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -2313,12 +2223,6 @@ void wallet2::process_new_transaction(
                         tx_pub_key,
                         m_account.get_keys());
                 if (tx_scan_info[i].received) {
-                    hwdev.conceal_derivation(
-                            tx_scan_info[i].received->derivation,
-                            tx_pub_key,
-                            additional_tx_pub_keys.data,
-                            derivation,
-                            additional_derivations);
                     scan_output(
                             tx,
                             miner_tx,
@@ -2351,12 +2255,6 @@ void wallet2::process_new_transaction(
                     hw::device& hwdev = m_account.get_device();
                     std::unique_lock hwdev_lock{hwdev};
                     hwdev.set_mode(hw::device::mode::NONE);
-                    hwdev.conceal_derivation(
-                            tx_scan_info[i].received->derivation,
-                            tx_pub_key,
-                            additional_tx_pub_keys.data,
-                            derivation,
-                            additional_derivations);
                     scan_output(
                             tx,
                             miner_tx,
@@ -4059,7 +3957,6 @@ void wallet2::refresh(
     std::vector<cryptonote::block_complete_entry> blocks;
     std::vector<parsed_block> parsed_blocks;
     std::shared_ptr<std::map<std::pair<uint64_t, uint64_t>, size_t>> output_tracker_cache;
-    hw::device& hwdev = m_account.get_device();
 
     // pull the first set of blocks
     get_short_chain_history(
@@ -4092,8 +3989,6 @@ void wallet2::refresh(
             encrypt_keys(*m_encrypt_keys_after_refresh);
             m_encrypt_keys_after_refresh = std::nullopt;
         }
-
-        hwdev.computing_key_images(false);
     };
 
     // get updated pool state first, but do not process those txes just yet,
@@ -4413,7 +4308,6 @@ void wallet2::detach_blockchain(
 bool wallet2::deinit() {
     m_is_initialized = false;
     unlock_keys_file();
-    m_account.deinit();
     return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -4435,7 +4329,6 @@ bool wallet2::clear() {
     m_subaddresses.clear();
     m_subaddress_labels.clear();
     m_multisig_rounds_passed = 0;
-    m_device_last_key_image_sync = 0;
     return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -4542,9 +4435,6 @@ std::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(
     }
 
     rapidjson::Value value2(rapidjson::kNumberType);
-
-    value2.SetInt(static_cast<int>(m_key_device_type));
-    json.AddMember("key_on_device", value2, json.GetAllocator());
 
     value2.SetInt(
             watch_only ? 1
@@ -4660,12 +4550,6 @@ std::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(
 
     value2.SetUint(1);
     json.AddMember("encrypted_secret_keys", value2, json.GetAllocator());
-
-    value.SetString(m_device_name.c_str(), m_device_name.size());
-    json.AddMember("device_name", value, json.GetAllocator());
-
-    value.SetString(m_device_derivation_path.c_str(), m_device_derivation_path.size());
-    json.AddMember("device_derivation_path", value, json.GetAllocator());
 
     // Serialize the JSON object
     rapidjson::StringBuffer buffer;
@@ -4813,9 +4697,6 @@ bool wallet2::load_keys_buf(
         m_inactivity_lock_timeout = DEFAULT_INACTIVITY_LOCK_TIMEOUT;
         m_subaddress_lookahead_major = SUBADDRESS_LOOKAHEAD_MAJOR;
         m_subaddress_lookahead_minor = SUBADDRESS_LOOKAHEAD_MINOR;
-        m_device_name = "";
-        m_device_derivation_path = "";
-        m_key_device_type = hw::device::type::SOFTWARE;
         encrypted_secret_keys = false;
     } else if (json.IsObject()) {
         if (!json.HasMember("key_data")) {
@@ -4830,11 +4711,13 @@ bool wallet2::load_keys_buf(
         account_data =
                 std::string(field_key_data, field_key_data + json["key_data"].GetStringLength());
 
-        if (json.HasMember("key_on_device")) {
-            GET_FIELD_FROM_JSON_RETURN_ON_ERROR(
-                    json, key_on_device, int, Int, false, hw::device::type::SOFTWARE);
-            m_key_device_type = static_cast<hw::device::type>(field_key_on_device);
-        }
+        // Wallets created from a Ledger hardware wallet record that here.  Their keys are on the
+        // device, which we can no longer talk to.
+        GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, key_on_device, int, Int, false, 0);
+        THROW_WALLET_EXCEPTION_IF(
+                field_key_on_device != 0,
+                error::wallet_internal_error,
+                "This wallet's keys are on a hardware wallet, which is no longer supported");
 
         GET_FIELD_FROM_JSON_RETURN_ON_ERROR(
                 json, seed_language, std::string, String, false, std::string());
@@ -5018,20 +4901,6 @@ bool wallet2::load_keys_buf(
                 json, encrypted_secret_keys, uint32_t, Uint, false, false);
         encrypted_secret_keys = field_encrypted_secret_keys;
 
-        GET_FIELD_FROM_JSON_RETURN_ON_ERROR(
-                json, device_name, std::string, String, false, std::string());
-        if (m_device_name.empty()) {
-            if (field_device_name_found) {
-                m_device_name = field_device_name;
-            } else {
-                m_device_name =
-                        m_key_device_type == hw::device::type::LEDGER ? "Ledger" : "default";
-            }
-        }
-
-        GET_FIELD_FROM_JSON_RETURN_ON_ERROR(
-                json, device_derivation_path, std::string, String, false, std::string());
-        m_device_derivation_path = field_device_derivation_path;
     } else {
         THROW_WALLET_EXCEPTION(error::wallet_internal_error, "invalid password");
         return false;
@@ -5039,43 +4908,6 @@ bool wallet2::load_keys_buf(
 
     bool r = levin_kv::decode(account_data, m_account);
     THROW_WALLET_EXCEPTION_IF(!r, error::invalid_password);
-    if (m_key_device_type == hw::device::type::LEDGER) {
-        log::warning(logcat, "Account on device. Initing device...");
-        hw::device& hwdev = hw::get_device(m_device_name);
-        THROW_WALLET_EXCEPTION_IF(
-                !hwdev.set_name(m_device_name),
-                error::wallet_internal_error,
-                "Could not set device name " + m_device_name);
-        hwdev.set_network_type(m_nettype);
-        hwdev.set_derivation_path(m_device_derivation_path);
-        hwdev.set_callback(get_device_callback());
-        THROW_WALLET_EXCEPTION_IF(
-                !hwdev.init(),
-                error::wallet_internal_error,
-                "Could not initialize the device " + m_device_name);
-        THROW_WALLET_EXCEPTION_IF(
-                !hwdev.connect(),
-                error::wallet_internal_error,
-                "Could not connect to the device " + m_device_name);
-        m_account.set_device(hwdev);
-
-        account_public_address device_account_public_address;
-        THROW_WALLET_EXCEPTION_IF(
-                !hwdev.get_public_address(device_account_public_address),
-                error::wallet_internal_error,
-                "Cannot get a device address");
-        THROW_WALLET_EXCEPTION_IF(
-                device_account_public_address != m_account.get_keys().m_account_address,
-                error::wallet_internal_error,
-                "Device wallet does not match wallet address. "
-                "Device address: " +
-                        cryptonote::get_account_address_as_str(
-                                m_nettype, false, device_account_public_address) +
-                        ", wallet address: " + m_account.get_public_address_str(m_nettype));
-        log::warning(logcat, "Device initialized...");
-    } else if (key_on_device()) {
-        THROW_WALLET_EXCEPTION(error::wallet_internal_error, "hardware device not supported");
-    }
 
     if (r) {
         if (encrypted_secret_keys) {
@@ -5088,7 +4920,7 @@ bool wallet2::load_keys_buf(
     const cryptonote::account_keys& keys = m_account.get_keys();
     hw::device& hwdev = m_account.get_device();
     r = r && hwdev.verify_keys(keys.m_view_secret_key, keys.m_account_address.m_view_public_key);
-    if (!m_watch_only && !m_multisig && hwdev.device_protocol() != hw::device::protocol::COLD)
+    if (!m_watch_only && !m_multisig)
         r = r &&
             hwdev.verify_keys(keys.m_spend_secret_key, keys.m_account_address.m_spend_public_key);
     THROW_WALLET_EXCEPTION_IF(
@@ -5116,8 +4948,7 @@ bool wallet2::verify_password(const crypto::cleared_string& password) {
     bool r = verify_password(
             m_keys_file,
             password,
-            m_account.get_device().device_protocol() == hw::device::protocol::COLD ||
-                    m_watch_only || m_multisig,
+            m_watch_only || m_multisig,
             m_account.get_device(),
             m_kdf_rounds);
     lock_keys_file();
@@ -5260,85 +5091,12 @@ void wallet2::create_keys_file(
     }
 }
 
-/*!
- * \brief determine the key storage for the specified wallet file
- * \param device_type     (OUT) wallet backend as enumerated in hw::device::type
- * \param keys_file_name  Keys file to verify password for
- * \param password        Password to verify
- * \return                true if password correct, else false
- *
- * for verification only - determines key storage hardware
- *
- */
-bool wallet2::query_device(
-        hw::device::type& device_type,
-        const fs::path& keys_file_name,
-        const crypto::cleared_string& password,
-        uint64_t kdf_rounds) {
-    rapidjson::Document json;
-    wallet2::keys_file_data keys_file_data;
-    std::string buf;
-    bool r = tools::slurp_file(keys_file_name, buf);
-    THROW_WALLET_EXCEPTION_IF(!r, error::file_read_error, keys_file_name);
-
-    // Decrypt the contents
-    try {
-        serialization::parse_binary(buf, keys_file_data);
-    } catch (const std::exception& e) {
-        THROW_WALLET_EXCEPTION(
-                error::wallet_internal_error,
-                "internal error: failed to deserialize \"{}\": {}"_format(
-                        keys_file_name, e.what()));
-    }
-    crypto::chacha_key key;
-    crypto::generate_chacha_key(password.data(), password.size(), key, kdf_rounds);
-    std::string account_data;
-    account_data.resize(keys_file_data.account_data.size());
-    crypto::chacha20(
-            keys_file_data.account_data.data(),
-            keys_file_data.account_data.size(),
-            key,
-            keys_file_data.iv,
-            &account_data[0]);
-    if (json.Parse(account_data.c_str()).HasParseError() || !json.IsObject())
-        crypto::chacha8(
-                keys_file_data.account_data.data(),
-                keys_file_data.account_data.size(),
-                key,
-                keys_file_data.iv,
-                &account_data[0]);
-
-    device_type = hw::device::type::SOFTWARE;
-    // The contents should be JSON if the wallet follows the new format.
-    if (json.Parse(account_data.c_str()).HasParseError()) {
-        // old format before JSON wallet key file format
-    } else {
-        account_data = std::string(
-                json["key_data"].GetString(),
-                json["key_data"].GetString() + json["key_data"].GetStringLength());
-
-        if (json.HasMember("key_on_device")) {
-            GET_FIELD_FROM_JSON_RETURN_ON_ERROR(
-                    json, key_on_device, int, Int, false, hw::device::type::SOFTWARE);
-            device_type = static_cast<hw::device::type>(field_key_on_device);
-        }
-    }
-
-    cryptonote::account_base account_data_check;
-
-    r = levin_kv::decode(account_data, account_data_check);
-    if (!r)
-        return false;
-    return true;
-}
-
-void wallet2::init_type(hw::device::type device_type) {
+void wallet2::init_standard_account() {
     m_account_public_address = m_account.get_keys().m_account_address;
     m_watch_only = false;
     m_multisig = false;
     m_multisig_threshold = 0;
     m_multisig_signers.clear();
-    m_key_device_type = device_type;
 }
 
 /*!
@@ -5423,7 +5181,7 @@ void wallet2::generate(
     m_account.make_multisig(view_secret_key, spend_secret_key, spend_public_key, multisig_keys);
     m_account.finalize_multisig(spend_public_key);
 
-    init_type(hw::device::type::SOFTWARE);
+    init_standard_account();
     m_multisig = true;
     m_multisig_threshold = threshold;
     m_multisig_signers = multisig_signers;
@@ -5467,7 +5225,7 @@ crypto::secret_key wallet2::generate(
 
     crypto::secret_key retval = m_account.generate(recovery_param, recover, two_random);
 
-    init_type(hw::device::type::SOFTWARE);
+    init_standard_account();
     setup_keys(password);
 
     // calculate a starting refresh height
@@ -5549,7 +5307,7 @@ void wallet2::generate(
     }
 
     m_account.create_from_viewkey(account_public_address, viewkey);
-    init_type(hw::device::type::SOFTWARE);
+    init_standard_account();
     m_watch_only = true;
     m_account_public_address = account_public_address;
     setup_keys(password);
@@ -5591,7 +5349,7 @@ void wallet2::generate(
     }
 
     m_account.create_from_keys(account_public_address, spendkey, viewkey);
-    init_type(hw::device::type::SOFTWARE);
+    init_standard_account();
     m_account_public_address = account_public_address;
     setup_keys(password);
 
@@ -5601,60 +5359,6 @@ void wallet2::generate(
 
     if (!wallet_.empty())
         store();
-}
-
-void wallet2::restore_from_device(
-        const fs::path& wallet_,
-        const crypto::cleared_string& password,
-        const std::string& device_name,
-        bool create_address_file,
-        std::optional<std::string> hwdev_label,
-        std::function<void(std::string msg)> progress_callback) {
-    clear();
-    prepare_file_names(wallet_);
-
-    std::error_code ignored_ec;
-    if (!wallet_.empty()) {
-        THROW_WALLET_EXCEPTION_IF(
-                fs::exists(m_wallet_file, ignored_ec), error::file_exists, m_wallet_file);
-        THROW_WALLET_EXCEPTION_IF(
-                fs::exists(m_keys_file, ignored_ec), error::file_exists, m_keys_file);
-    }
-
-    auto& hwdev = hw::get_device(device_name);
-    hwdev.set_name(device_name);
-    hwdev.set_network_type(m_nettype);
-    hwdev.set_derivation_path(m_device_derivation_path);
-    hwdev.set_callback(get_device_callback());
-
-    m_account.create_from_device(hwdev);
-    init_type(m_account.get_device().get_type());
-    setup_keys(password);
-    if (progress_callback)
-        progress_callback(
-                tr("Retrieved wallet address from device: ") +
-                m_account.get_public_address_str(m_nettype));
-    m_device_name = device_name;
-
-    create_keys_file(
-            wallet_, false, password, m_nettype != network_type::MAINNET || create_address_file);
-    if (m_subaddress_lookahead_major == SUBADDRESS_LOOKAHEAD_MAJOR &&
-        m_subaddress_lookahead_minor == SUBADDRESS_LOOKAHEAD_MINOR) {
-        // the default lookahead setting (50:200) is clearly too much for hardware wallet
-        m_subaddress_lookahead_major = 5;
-        m_subaddress_lookahead_minor = 20;
-    }
-    fs::path hwdev_filename = m_wallet_file;
-    hwdev_filename += ".hwdev.txt";
-    std::string hwdev_text = hwdev_label.value_or("");
-    if (!tools::dump_file(hwdev_filename, hwdev_text))
-        log::error(logcat, "failed to write .hwdev.txt comment file");
-    if (progress_callback)
-        progress_callback(tr("Setting up account and subaddresses"));
-    setup_new_blockchain();
-    if (!wallet_.empty()) {
-        store();
-    }
 }
 
 std::string wallet2::make_multisig(
@@ -5794,7 +5498,7 @@ std::string wallet2::make_multisig(
     }
     sodium_memzero(&spend_skey, sizeof(rct::key));
 
-    init_type(hw::device::type::SOFTWARE);
+    init_standard_account();
     m_multisig = true;
     m_multisig_threshold = threshold;
     m_multisig_signers = multisig_signers;
@@ -12772,99 +12476,6 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(
     return ptx_vector;
 }
 //----------------------------------------------------------------------------------------------------
-void wallet2::cold_tx_aux_import(
-        const std::vector<pending_tx>& ptx, const std::vector<std::string>& tx_device_aux) {
-    if (ptx.size() != tx_device_aux.size()) {
-        log::error(logcat, "TX aux has invalid size");
-        throw std::runtime_error{"TX aux has invalid size"};
-    }
-    for (size_t i = 0; i < ptx.size(); ++i) {
-        crypto::hash txid;
-        txid = get_transaction_hash(ptx[i].tx);
-        set_tx_device_aux(txid, tx_device_aux[i]);
-    }
-}
-//----------------------------------------------------------------------------------------------------
-void wallet2::cold_sign_tx(
-        const std::vector<pending_tx>& ptx_vector,
-        signed_tx_set& exported_txs,
-        std::vector<cryptonote::address_parse_info> const& dsts_info,
-        std::vector<std::string>& tx_device_aux) {
-    auto& hwdev = get_account().get_device();
-    if (!hwdev.has_tx_cold_sign()) {
-        throw std::invalid_argument("Device does not support cold sign protocol");
-    }
-
-    unsigned_tx_set txs;
-    for (auto& tx : ptx_vector) {
-        txs.txes.push_back(
-                get_construction_data_with_decrypted_short_payment_id(tx, m_account.get_device()));
-    }
-    txs.transfers = std::make_pair(0, m_transfers);
-
-    auto dev_cold = dynamic_cast<::hw::device_cold*>(&hwdev);
-    if (!dev_cold) {
-        log::error(logcat, "Device does not implement cold signing interface");
-        throw std::runtime_error{"Device does not implement cold signing interface"};
-    }
-
-    hw::tx_aux_data aux_data;
-    hw::wallet_shim wallet_shim;
-    setup_shim(&wallet_shim, this);
-    aux_data.tx_recipients = dsts_info;
-    aux_data.bp_version = use_fork_rules(feature::CLSAG, 0) ? 3 : 2;
-    auto hf_version = get_hard_fork_version();
-    if (!hf_version) {
-        log::error(logcat, "Failed to query hard fork");
-        throw std::runtime_error{"Failed to query hard fork"};
-    }
-    aux_data.hard_fork = static_cast<uint8_t>(*hf_version);
-    dev_cold->tx_sign(&wallet_shim, txs, exported_txs, aux_data);
-    tx_device_aux = aux_data.tx_device_aux;
-
-    log::debug(logcat, "Signed tx data from hw: {} transactions", exported_txs.ptx.size());
-    for (auto& c_ptx : exported_txs.ptx)
-        log::warning(logcat, "{}", cryptonote::obj_to_json_str(c_ptx.tx));
-}
-//----------------------------------------------------------------------------------------------------
-uint64_t wallet2::cold_key_image_sync(uint64_t& spent, uint64_t& unspent) {
-    auto& hwdev = get_account().get_device();
-    if (!hwdev.has_ki_cold_sync()) {
-        log::error(logcat, "Device does not support cold ki sync protocol");
-        throw std::runtime_error{"Device does not support cold ki sync protocol"};
-    }
-
-    auto dev_cold = dynamic_cast<::hw::device_cold*>(&hwdev);
-    if (!dev_cold) {
-        log::error(logcat, "Device does not implement cold signing interface");
-        throw std::runtime_error{"Device does not implement cold signing interface"};
-    }
-
-    std::vector<std::pair<crypto::key_image, crypto::signature>> ski;
-    hw::wallet_shim wallet_shim;
-    setup_shim(&wallet_shim, this);
-
-    dev_cold->ki_sync(&wallet_shim, m_transfers, ski);
-
-    // Call rpc::IS_KEY_IMAGE_SPENT only if daemon is trusted.
-    uint64_t import_res = import_key_images(ski, 0, spent, unspent, is_trusted_daemon());
-    m_device_last_key_image_sync = time(nullptr);
-
-    return import_res;
-}
-//----------------------------------------------------------------------------------------------------
-void wallet2::device_show_address(
-        uint32_t account_index,
-        uint32_t address_index,
-        const std::optional<crypto::hash8>& payment_id) {
-    if (!key_on_device()) {
-        return;
-    }
-
-    auto& hwdev = get_account().get_device();
-    hwdev.display_address(subaddress_index{account_index, address_index}, payment_id);
-}
-//----------------------------------------------------------------------------------------------------
 void wallet2::get_hard_fork_info(uint8_t version, uint64_t& earliest_height) const {
     if (!m_node_rpc_proxy.get_earliest_height(version, earliest_height))
         THROW_WALLET_EXCEPTION(tools::error::no_connection_to_daemon, __func__);
@@ -13048,7 +12659,7 @@ void wallet2::discard_unmixable_outputs() {
     }
 }
 
-bool wallet2::get_tx_key_cached(
+bool wallet2::get_tx_key(
         const crypto::hash& txid,
         crypto::secret_key& tx_key,
         std::vector<crypto::secret_key>& additional_tx_keys) const {
@@ -13062,90 +12673,6 @@ bool wallet2::get_tx_key_cached(
     const auto j = m_additional_tx_keys.find(txid);
     if (j != m_additional_tx_keys.end())
         additional_tx_keys = j->second;
-    return true;
-}
-//----------------------------------------------------------------------------------------------------
-bool wallet2::get_tx_key(
-        const crypto::hash& txid,
-        crypto::secret_key& tx_key,
-        std::vector<crypto::secret_key>& additional_tx_keys) {
-    bool r = get_tx_key_cached(txid, tx_key, additional_tx_keys);
-    if (r) {
-        log::debug(logcat, "tx key cached for txid: {}", txid);
-        return true;
-    }
-
-    auto& hwdev = get_account().get_device();
-
-    // So far only Cold protocol devices are supported.
-    if (hwdev.device_protocol() != hw::device::protocol::COLD) {
-        return false;
-    }
-
-    const auto tx_data_it = m_tx_device.find(txid);
-    if (tx_data_it == m_tx_device.end()) {
-        log::debug(logcat, "Aux data not found for txid: {}", txid);
-        return false;
-    }
-
-    auto dev_cold = dynamic_cast<::hw::device_cold*>(&hwdev);
-    if (!dev_cold) {
-        log::error(logcat, "Device does not implement cold signing interface");
-        throw std::runtime_error{"Device does not implement cold signing interface"};
-    }
-    if (!dev_cold->is_get_tx_key_supported()) {
-        log::debug(logcat, "get_tx_key not supported by the device");
-        return false;
-    }
-
-    hw::device_cold::tx_key_data_t tx_key_data;
-    dev_cold->load_tx_key_data(tx_key_data, tx_data_it->second);
-
-    // Load missing tx prefix hash
-    if (tx_key_data.tx_prefix_hash.empty()) {
-        nlohmann::json get_transactions_params{{"tx_hashes", tools::hex_guts(txid)}};
-        auto res = m_http_client.json_rpc("get_transactions", get_transactions_params);
-
-        cryptonote::transaction tx;
-        crypto::hash tx_hash{};
-        std::string tx_data;
-        crypto::hash tx_prefix_hash{};
-        const auto& res_tx = res["txs"].front();
-        std::string tx_blob_hex = res_tx["pruned"].get<std::string>();
-        if (res_tx["prunable"])
-            tx_blob_hex.append(res_tx["prunable"].get<std::string_view>());
-        THROW_WALLET_EXCEPTION_IF(
-                not oxenc::is_hex(tx_blob_hex),
-                error::wallet_internal_error,
-                "Failed to parse transaction from daemon");
-        tx_data = oxenc::from_hex(tx_blob_hex);
-        THROW_WALLET_EXCEPTION_IF(
-                !cryptonote::parse_and_validate_tx_from_blob(tx_data, tx, tx_hash, tx_prefix_hash),
-                error::wallet_internal_error,
-                "Failed to validate transaction from daemon");
-        THROW_WALLET_EXCEPTION_IF(
-                tx_hash != txid,
-                error::wallet_internal_error,
-                "Failed to get the right transaction from daemon");
-
-        tx_key_data.tx_prefix_hash = std::string{
-                reinterpret_cast<const char*>(tx_prefix_hash.data()), tx_prefix_hash.size()};
-    }
-
-    std::vector<crypto::secret_key> tx_keys;
-    dev_cold->get_tx_key(tx_keys, tx_key_data, m_account.get_keys().m_view_secret_key);
-    if (tx_keys.empty()) {
-        log::debug(logcat, "Empty tx keys for txid: {}", txid);
-        return false;
-    }
-
-    if (!tx_keys[0]) {
-        return false;
-    }
-
-    tx_key = tx_keys[0];
-    tx_keys.erase(tx_keys.begin());
-    additional_tx_keys = tx_keys;
     return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -14474,16 +14001,6 @@ void wallet2::set_tx_note(const crypto::hash& txid, const std::string& note) {
 
 std::string wallet2::get_tx_note(const crypto::hash& txid) const {
     if (auto i = m_tx_notes.find(txid); i != m_tx_notes.end())
-        return i->second;
-    return ""s;
-}
-
-void wallet2::set_tx_device_aux(const crypto::hash& txid, const std::string& aux) {
-    m_tx_device[txid] = aux;
-}
-
-std::string wallet2::get_tx_device_aux(const crypto::hash& txid) const {
-    if (auto i = m_tx_device.find(txid); i != m_tx_device.end())
         return i->second;
     return ""s;
 }
@@ -16237,41 +15754,6 @@ bool wallet2::generate_signature_for_request_stake_unlock(
             error::wallet_internal_error,
             "Hardware device failed to sign the unlock request");
     return true;
-}
-//----------------------------------------------------------------------------------------------------
-wallet_device_callback* wallet2::get_device_callback() {
-    if (!m_device_callback) {
-        m_device_callback.reset(new wallet_device_callback(this));
-    }
-    return m_device_callback.get();
-}  //----------------------------------------------------------------------------------------------------
-void wallet2::on_device_button_request(uint64_t code) {
-    if (nullptr != m_callback)
-        m_callback->on_device_button_request(code);
-}
-//----------------------------------------------------------------------------------------------------
-void wallet2::on_device_button_pressed() {
-    if (nullptr != m_callback)
-        m_callback->on_device_button_pressed();
-}
-//----------------------------------------------------------------------------------------------------
-std::optional<crypto::cleared_string> wallet2::on_device_pin_request() {
-    if (nullptr != m_callback)
-        return m_callback->on_device_pin_request();
-    return std::nullopt;
-}
-//----------------------------------------------------------------------------------------------------
-std::optional<crypto::cleared_string> wallet2::on_device_passphrase_request(bool& on_device) {
-    if (nullptr != m_callback)
-        return m_callback->on_device_passphrase_request(on_device);
-    else
-        on_device = true;
-    return std::nullopt;
-}
-//----------------------------------------------------------------------------------------------------
-void wallet2::on_device_progress(const hw::device_progress& event) {
-    if (nullptr != m_callback)
-        m_callback->on_device_progress(event);
 }
 //----------------------------------------------------------------------------------------------------
 std::string wallet2::get_rpc_status(std::string_view s) const {

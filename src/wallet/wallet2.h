@@ -158,31 +158,9 @@ class i_wallet2_callback {
     virtual void on_lw_unconfirmed_money_received(
             uint64_t height, const crypto::hash& txid, uint64_t amount) {}
     virtual void on_lw_money_spent(uint64_t height, const crypto::hash& txid, uint64_t amount) {}
-    // Device callbacks
-    virtual void on_device_button_request(uint64_t code) {}
-    virtual void on_device_button_pressed() {}
-    virtual std::optional<crypto::cleared_string> on_device_pin_request() { return std::nullopt; }
-    virtual std::optional<crypto::cleared_string> on_device_passphrase_request(bool& on_device) {
-        on_device = true;
-        return std::nullopt;
-    }
-    virtual void on_device_progress(const hw::device_progress& event) {};
     // Common callbacks
     virtual void on_pool_tx_removed(const crypto::hash& txid) {}
     virtual ~i_wallet2_callback() {}
-};
-
-class wallet_device_callback : public hw::i_device_callback {
-  public:
-    wallet_device_callback(wallet2* wallet) : wallet(wallet) {};
-    void on_button_request(uint64_t code = 0) override;
-    void on_button_pressed() override;
-    std::optional<crypto::cleared_string> on_pin_request() override;
-    std::optional<crypto::cleared_string> on_passphrase_request(bool& on_device) override;
-    void on_progress(const hw::device_progress& event) override;
-
-  private:
-    wallet2* wallet;
 };
 
 struct tx_money_got_in_out {
@@ -282,9 +260,6 @@ class wallet2 {
     static std::vector<std::string> has_deprecated_options(
             const boost::program_options::variables_map& vm);
     static bool has_disable_rpc_long_poll(const boost::program_options::variables_map& vm);
-    static std::string device_name_option(const boost::program_options::variables_map& vm);
-    static std::string device_derivation_path_option(
-            const boost::program_options::variables_map& vm);
     static void init_options(
             boost::program_options::options_description& desc_params,
             boost::program_options::options_description& hidden_params);
@@ -325,11 +300,6 @@ class wallet2 {
             bool no_spend_key,
             hw::device& hwdev,
             uint64_t kdf_rounds);
-    static bool query_device(
-            hw::device::type& device_type,
-            const fs::path& keys_file_name,
-            const crypto::cleared_string& password,
-            uint64_t kdf_rounds = 1);
 
     wallet2(cryptonote::network_type nettype = cryptonote::network_type::MAINNET,
             uint64_t kdf_rounds = 1,
@@ -562,25 +532,6 @@ class wallet2 {
             const crypto::secret_key& viewkey = crypto::secret_key(),
             bool create_address_file = true);
     /*!
-     * \brief Restore a wallet from a hardware device
-     * \param  wallet_        Name of wallet file
-     * \param  password       Password of wallet file
-     * \param  device_name    name of HW to use
-     * \param  create_address_file     Whether to create an address file
-     * \param  hwdev_label    if non-nullopt, create a [wallet].hwdev.txt containing the
-     *                        specified string content (which can be empty).  Used to identify
-     *                        a hardware-backed wallet file with an optional comment.
-     * \param  status_callback callback to invoke with progress messages to display to the user
-     */
-    void restore_from_device(
-            const fs::path& wallet_,
-            const crypto::cleared_string& password,
-            const std::string& device_name,
-            bool create_address_file = false,
-            std::optional<std::string> hwdev_label = std::nullopt,
-            std::function<void(std::string msg)> status_callback = {});
-
-    /*!
      * \brief Creates a multisig wallet
      * \return empty if done, non empty if we need to send another string
      * to other participants
@@ -805,9 +756,6 @@ class wallet2 {
             crypto::cleared_string& seed,
             const crypto::cleared_string& passphrase = std::string(),
             bool raw = true) const;
-    bool key_on_device() const { return get_device_type() != hw::device::type::SOFTWARE; }
-    hw::device::type get_device_type() const { return m_key_device_type; }
-    bool reconnect_device();
 
     // locked & unlocked balance of given or current subaddress account
     uint64_t balance(uint32_t subaddr_index_major, bool strict) const;
@@ -926,18 +874,6 @@ class wallet2 {
     bool sanity_check(
             const std::vector<pending_tx>& ptx_vector,
             std::vector<cryptonote::tx_destination_entry> dsts) const;
-    void cold_tx_aux_import(
-            const std::vector<pending_tx>& ptx, const std::vector<std::string>& tx_device_aux);
-    void cold_sign_tx(
-            const std::vector<pending_tx>& ptx_vector,
-            signed_tx_set& exported_txs,
-            std::vector<cryptonote::address_parse_info> const& dsts_info,
-            std::vector<std::string>& tx_device_aux);
-    uint64_t cold_key_image_sync(uint64_t& spent, uint64_t& unspent);
-    void device_show_address(
-            uint32_t account_index,
-            uint32_t address_index,
-            const std::optional<crypto::hash8>& payment_id);
     bool parse_multisig_tx_from_str(
             std::string_view multisig_tx_st, multisig_tx_set& exported_txs) const;
     bool load_multisig_tx(
@@ -1081,7 +1017,6 @@ class wallet2 {
             crypto::key_image const* key_image = nullptr) const;
 
     uint64_t get_last_block_reward() const { return m_last_block_reward; }
-    uint64_t get_device_last_key_image_sync() const { return m_device_last_key_image_sync; }
     uint64_t get_immutable_height() const { return m_immutable_height; }
 
     template <class t_archive>
@@ -1185,12 +1120,17 @@ class wallet2 {
         if (ver < 25)
             return;
         a & m_last_block_reward;
+        // Versions 26 and 27 added data for hardware wallets, which are no longer supported.  The
+        // fields stay in the format, read and written as empty values, so that cache files keep
+        // loading in both older and newer versions.
         if (ver < 26)
             return;
-        a & m_tx_device;
+        std::unordered_map<crypto::hash, std::string> dummy_tx_device;
+        a & dummy_tx_device;
         if (ver < 27)
             return;
-        a & m_device_last_key_image_sync;
+        uint64_t dummy_device_last_key_image_sync = 0;
+        a & dummy_device_last_key_image_sync;
         if (ver < 28)
             return;
         a & m_cold_key_images;
@@ -1256,21 +1196,7 @@ class wallet2 {
     void inactivity_lock_timeout(std::chrono::seconds seconds) {
         m_inactivity_lock_timeout = seconds;
     }
-    const std::string& device_name() const { return m_device_name; }
-    const std::string& device_address() const { return m_device_address; }
-    void device_name(std::string device_name) { m_device_name = std::move(device_name); }
-    void device_address(std::string device_address) {
-        m_device_address = std::move(device_address);
-    }
-    const std::string& device_derivation_path() const { return m_device_derivation_path; }
-    void device_derivation_path(const std::string& device_derivation_path) {
-        m_device_derivation_path = device_derivation_path;
-    }
 
-    bool get_tx_key_cached(
-            const crypto::hash& txid,
-            crypto::secret_key& tx_key,
-            std::vector<crypto::secret_key>& additional_tx_keys) const;
     void set_tx_key(
             const crypto::hash& txid,
             const crypto::secret_key& tx_key,
@@ -1278,7 +1204,7 @@ class wallet2 {
     bool get_tx_key(
             const crypto::hash& txid,
             crypto::secret_key& tx_key,
-            std::vector<crypto::secret_key>& additional_tx_keys);
+            std::vector<crypto::secret_key>& additional_tx_keys) const;
     void check_tx_key(
             const crypto::hash& txid,
             const crypto::secret_key& tx_key,
@@ -1416,9 +1342,6 @@ class wallet2 {
 
     void set_tx_note(const crypto::hash& txid, const std::string& note);
     std::string get_tx_note(const crypto::hash& txid) const;
-
-    void set_tx_device_aux(const crypto::hash& txid, const std::string& aux);
-    std::string get_tx_device_aux(const crypto::hash& txid) const;
 
     void set_description(const std::string& description);
     std::string get_description() const;
@@ -2073,20 +1996,13 @@ class wallet2 {
     std::shared_ptr<std::map<std::pair<uint64_t, uint64_t>, size_t>> create_output_tracker_cache()
             const;
 
-    void init_type(hw::device::type device_type);
+    void init_standard_account();
     void setup_new_blockchain();
     void create_keys_file(
             const fs::path& wallet_,
             bool watch_only,
             const crypto::cleared_string& password,
             bool create_address_file);
-
-    wallet_device_callback* get_device_callback();
-    void on_device_button_request(uint64_t code);
-    void on_device_button_pressed();
-    std::optional<crypto::cleared_string> on_device_pin_request();
-    std::optional<crypto::cleared_string> on_device_passphrase_request(bool& on_device);
-    void on_device_progress(const hw::device_progress& event);
 
     std::string get_rpc_status(std::string_view s) const;
 
@@ -2129,7 +2045,6 @@ class wallet2 {
 
     bool m_trusted_daemon;
     i_wallet2_callback* m_callback;
-    hw::device::type m_key_device_type;
     cryptonote::network_type m_nettype;
     uint64_t m_kdf_rounds;
     std::string seed_language; /*!< Language of the mnemonics (seed). */
@@ -2173,16 +2088,9 @@ class wallet2 {
     NodeRPCProxy m_node_rpc_proxy;
     std::unordered_set<crypto::hash> m_scanned_pool_txs[2];
     size_t m_subaddress_lookahead_major, m_subaddress_lookahead_minor;
-    std::string m_device_name;
-    std::string m_device_address;
-    std::string m_device_derivation_path;
-    uint64_t m_device_last_key_image_sync;
     bool m_offline;
     uint64_t m_immutable_height;
     uint32_t m_rpc_version;
-
-    // Aux transaction data from device
-    std::unordered_map<crypto::hash, std::string> m_tx_device;
 
     fs::path m_ring_database;
     bool m_ring_history_saved;
@@ -2200,7 +2108,6 @@ class wallet2 {
     bool m_unattended;
 
     std::shared_ptr<tools::Notify> m_tx_notify;
-    std::unique_ptr<wallet_device_callback> m_device_callback;
 
     inline static std::mutex default_daemon_address_mutex;
     inline static std::string default_daemon_address;

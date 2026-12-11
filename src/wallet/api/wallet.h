@@ -99,9 +99,6 @@ class WalletImpl : public Wallet {
             const std::string& address_string,
             const std::string& viewkey_string,
             const std::string& spendkey_string = "");
-    bool recoverFromDevice(
-            std::string_view path, const std::string& password, const std::string& device_name);
-    Device getDeviceType() const override;
     bool close(bool store = true);
     std::string seed() const override;
     std::string getSeedLanguage() const override;
@@ -109,8 +106,6 @@ class WalletImpl : public Wallet {
     bool good() const override;
     std::pair<int, std::string> status() const override;
     bool setPassword(const std::string& password) override;
-    bool setDevicePin(const std::string& password) override;
-    bool setDevicePassphrase(const std::string& password) override;
     std::string address(uint32_t accountIndex = 0, uint32_t addressIndex = 0) const override;
     std::string integratedAddress(const std::string& payment_id) const override;
     std::string secretViewKey() const override;
@@ -158,7 +153,6 @@ class WalletImpl : public Wallet {
         return m_wallet_ptr->get_refresh_from_block_height();
     };
     void setRecoveringFromSeed(bool recoveringFromSeed) override;
-    void setRecoveringFromDevice(bool recoveringFromDevice) override;
     void setSubaddressLookahead(uint32_t major, uint32_t minor) override;
     bool watchOnly() const override;
     bool rescanSpent() override;
@@ -300,9 +294,6 @@ class WalletImpl : public Wallet {
     bool lockKeysFile() override;
     bool unlockKeysFile() override;
     bool isKeysFileLocked() override;
-    uint64_t coldKeyImageSync(uint64_t& spent, uint64_t& unspent) override;
-    void deviceShowAddress(
-            uint32_t accountIndex, uint32_t addressIndex, const std::string& paymentId) override;
 
   private:
     void clearStatus() const;
@@ -314,7 +305,6 @@ class WalletImpl : public Wallet {
     bool daemonSynced() const;
     void stopRefresh();
     bool isNewWallet() const;
-    void pendingTxPostProcess(PendingTransactionImpl* pending);
     bool doInit(
             const std::string& daemon_address,
             uint64_t upper_transaction_size_limit = 0,
@@ -357,7 +347,6 @@ class WalletImpl : public Wallet {
     // so it shouldn't be considered as new and pull blocks (slow-refresh)
     // instead of pulling hashes (fast-refresh)
     std::atomic<bool> m_recoveringFromSeed;
-    std::atomic<bool> m_recoveringFromDevice;
     std::atomic<bool> m_synchronized;
     std::atomic<bool> m_rebuildWalletCache;
     // cache connection status to avoid unnecessary RPC calls

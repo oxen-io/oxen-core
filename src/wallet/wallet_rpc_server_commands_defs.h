@@ -1601,14 +1601,6 @@ struct CREATE_WALLET : RPC_COMMAND {
         std::string filename;  // Set the wallet file name.
         std::string password;  // (Optional) Set the password to protect the wallet.
         std::string language;  // Language for your wallets' seed.
-        bool hardware_wallet;  // Create this wallet from a connected hardware wallet.  (`language`
-                               // will be ignored).
-        std::string
-                device_name;  // When `hardware` is true, this specifies the hardware wallet device
-                              // type (currently supported: "Ledger").  If omitted "Ledger" is used.
-        std::optional<std::string>
-                device_label;  // Custom label to write to a `wallet.hwdev.txt`. Can be empty; omit
-                               // the parameter entirely to not write a .hwdev.txt file at all.
 
         void serialize(levin_kv::archive& ar);
     };

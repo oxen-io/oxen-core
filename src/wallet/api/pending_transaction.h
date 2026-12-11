@@ -67,8 +67,6 @@ class PendingTransactionImpl : public PendingTransaction {
     std::pair<int, std::string> m_status;
     std::vector<tools::wallet2::pending_tx> m_pending_tx;
     std::unordered_set<crypto::public_key> m_signers;
-    std::vector<std::string> m_tx_device_aux;
-    std::vector<crypto::key_image> m_key_images;
 };
 
 }  // namespace Wallet

@@ -246,52 +246,6 @@ struct Wallet2CallbackImpl : public tools::i_wallet2_callback {
         }
     }
 
-    EXPORT
-    void on_device_button_request(uint64_t code) override {
-        if (m_listener) {
-            m_listener->onDeviceButtonRequest(code);
-        }
-    }
-
-    EXPORT
-    void on_device_button_pressed() override {
-        if (m_listener) {
-            m_listener->onDeviceButtonPressed();
-        }
-    }
-
-    EXPORT
-    std::optional<crypto::cleared_string> on_device_pin_request() override {
-        if (m_listener) {
-            auto pin = m_listener->onDevicePinRequest();
-            if (pin) {
-                return std::make_optional(crypto::cleared_string(pin->data(), pin->size()));
-            }
-        }
-        return std::nullopt;
-    }
-
-    EXPORT
-    std::optional<crypto::cleared_string> on_device_passphrase_request(bool& on_device) override {
-        if (m_listener) {
-            auto passphrase = m_listener->onDevicePassphraseRequest(on_device);
-            if (passphrase) {
-                return std::make_optional(
-                        crypto::cleared_string(passphrase->data(), passphrase->size()));
-            }
-        } else {
-            on_device = true;
-        }
-        return std::nullopt;
-    }
-
-    EXPORT
-    void on_device_progress(const hw::device_progress& event) override {
-        if (m_listener) {
-            m_listener->onDeviceProgress(DeviceProgress(event.progress(), event.indeterminate()));
-        }
-    }
-
     WalletListener* m_listener;
     WalletImpl* m_wallet;
 };
@@ -445,7 +399,6 @@ WalletImpl::WalletImpl(NetworkType nettype, uint64_t kdf_rounds) :
         m_status(Wallet::Status_Ok, ""),
         m_wallet2Callback(nullptr),
         m_recoveringFromSeed(false),
-        m_recoveringFromDevice(false),
         m_synchronized(false),
         m_rebuildWalletCache(false),
         m_is_connected(false),
@@ -508,7 +461,6 @@ bool WalletImpl::create(
     auto path = tools::utf8_path(path_);
     clearStatus();
     m_recoveringFromSeed = false;
-    m_recoveringFromDevice = false;
     bool keys_file_exists;
     bool wallet_file_exists;
     tools::wallet2::wallet_exists(path, keys_file_exists, wallet_file_exists);
@@ -711,35 +663,11 @@ bool WalletImpl::recoverFromKeysWithPassword(
 }
 
 EXPORT
-bool WalletImpl::recoverFromDevice(
-        std::string_view path_, const std::string& password, const std::string& device_name) {
-    auto path = tools::utf8_path(path_);
-    clearStatus();
-    auto w = wallet();
-    m_recoveringFromSeed = false;
-    m_recoveringFromDevice = true;
-    try {
-        w->restore_from_device(path, password, device_name);
-        log::info(logcat, "Generated new wallet from device: {}", device_name);
-    } catch (const std::exception& e) {
-        setStatusError(std::string("failed to generate new wallet: ") + e.what());
-        return false;
-    }
-    return true;
-}
-
-EXPORT
-Wallet::Device WalletImpl::getDeviceType() const {
-    return static_cast<Wallet::Device>(m_wallet_ptr->get_device_type());
-}
-
-EXPORT
 bool WalletImpl::open(std::string_view path_, const std::string& password) {
     auto path = tools::utf8_path(path_);
     clearStatus();
     auto w = wallet();
     m_recoveringFromSeed = false;
-    m_recoveringFromDevice = false;
     try {
         // TODO: handle "deprecated"
         // Check if wallet cache exists
@@ -776,7 +704,6 @@ bool WalletImpl::recover(
     }
 
     m_recoveringFromSeed = true;
-    m_recoveringFromDevice = false;
     crypto::secret_key recovery_key;
     std::string old_language;
     if (!crypto::ElectrumWords::words_to_bytes(seed, recovery_key, old_language)) {
@@ -866,30 +793,6 @@ bool WalletImpl::setPassword(const std::string& password) {
         auto w = wallet();
         w->change_password(w->get_wallet_file(), m_password, password);
         m_password = password;
-    } catch (const std::exception& e) {
-        setStatusError(e.what());
-    }
-    return good();
-}
-
-EXPORT
-bool WalletImpl::setDevicePin(const std::string& pin) {
-    clearStatus();
-    try {
-        wallet()->get_account().get_device().set_pin(
-                crypto::cleared_string(pin.data(), pin.size()));
-    } catch (const std::exception& e) {
-        setStatusError(e.what());
-    }
-    return good();
-}
-
-EXPORT
-bool WalletImpl::setDevicePassphrase(const std::string& passphrase) {
-    clearStatus();
-    try {
-        wallet()->get_account().get_device().set_passphrase(
-                crypto::cleared_string(passphrase.data(), passphrase.size()));
     } catch (const std::exception& e) {
         setStatusError(e.what());
     }
@@ -994,11 +897,6 @@ void WalletImpl::setRefreshFromBlockHeight(uint64_t refresh_from_block_height) {
 EXPORT
 void WalletImpl::setRecoveringFromSeed(bool recoveringFromSeed) {
     m_recoveringFromSeed = recoveringFromSeed;
-}
-
-EXPORT
-void WalletImpl::setRecoveringFromDevice(bool recoveringFromDevice) {
-    m_recoveringFromDevice = recoveringFromDevice;
 }
 
 EXPORT
@@ -1590,8 +1488,6 @@ PendingTransaction* WalletImpl::createTransactionMultDest(
                         subaddr_account,
                         subaddr_indices);
             }
-            pendingTxPostProcess(transaction);
-
             if (multisig().isMultisig) {
                 auto tx_set = w->make_multisig_tx_set(transaction->m_pending_tx);
                 transaction->m_pending_tx = tx_set.m_ptx;
@@ -1689,7 +1585,6 @@ PendingTransaction* WalletImpl::createSweepUnmixableTransaction()
 
     try {
         transaction->m_pending_tx = wallet()->create_unmixable_sweep_transactions();
-        pendingTxPostProcess(transaction);
 
     } catch (const tools::error::daemon_busy&) {
         // TODO: make it translatable with "tr"?
@@ -2277,25 +2172,8 @@ bool WalletImpl::isNewWallet() const {
     // with the daemon (pull hashes instead of pull blocks).
     // If wallet cache is rebuilt, creation height stored in .keys is used.
     // Watch only wallet is a copy of an existing wallet.
-    return !(blockChainHeight() > 1 || m_recoveringFromSeed || m_recoveringFromDevice ||
-             m_rebuildWalletCache) &&
+    return !(blockChainHeight() > 1 || m_recoveringFromSeed || m_rebuildWalletCache) &&
            !watchOnly();
-}
-
-EXPORT
-void WalletImpl::pendingTxPostProcess(PendingTransactionImpl* pending) {
-    // If the device being used is HW device with cold signing protocol, cold sign then.
-    if (!wallet()->get_account().get_device().has_tx_cold_sign()) {
-        return;
-    }
-
-    tools::wallet2::signed_tx_set exported_txs;
-    std::vector<cryptonote::address_parse_info> dsts_info;
-
-    wallet()->cold_sign_tx(
-            pending->m_pending_tx, exported_txs, dsts_info, pending->m_tx_device_aux);
-    pending->m_key_images = exported_txs.key_images;
-    pending->m_pending_tx = exported_txs.ptx;
 }
 
 EXPORT
@@ -2615,21 +2493,5 @@ StakeUnlockResult* WalletImpl::requestStakeUnlock(const std::string& sn_key) {
     }
 
     return new StakeUnlockResultImpl(*this, unlock_result);
-}
-
-EXPORT
-uint64_t WalletImpl::coldKeyImageSync(uint64_t& spent, uint64_t& unspent) {
-    return wallet()->cold_key_image_sync(spent, unspent);
-}
-
-EXPORT
-void WalletImpl::deviceShowAddress(
-        uint32_t accountIndex, uint32_t addressIndex, const std::string& paymentId) {
-    std::optional<crypto::hash8> payment_id_param = std::nullopt;
-    if (!paymentId.empty())
-        if (!tools::try_load_from_hex_guts(paymentId, payment_id_param.emplace()))
-            throw std::runtime_error("Invalid payment ID");
-
-    wallet()->device_show_address(accountIndex, addressIndex, payment_id_param);
 }
 }  // namespace Wallet

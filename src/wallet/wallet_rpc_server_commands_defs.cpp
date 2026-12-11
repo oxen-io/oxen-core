@@ -761,9 +761,6 @@ void CREATE_WALLET::request::serialize(levin_kv::archive& ar) {
     ar.value("filename", filename);
     ar.value("password", password);
     ar.value("language", language);
-    ar.value("hardware_wallet", hardware_wallet);
-    ar.value("device_name", device_name);
-    ar.value("device_label", device_label);
 }
 
 void OPEN_WALLET::request::serialize(levin_kv::archive& ar) {

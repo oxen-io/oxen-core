@@ -354,19 +354,6 @@ bool generate_key_image_helper_precomp(
         keypair& in_ephemeral,
         crypto::key_image& ki,
         hw::device& hwdev) {
-    // This tries to compute the key image using a hardware device, if this succeeds return
-    // immediately, otherwise continue
-    if (hwdev.compute_key_image(
-                ack,
-                out_key,
-                recv_derivation,
-                real_output_index,
-                received_index,
-                in_ephemeral,
-                ki)) {
-        return true;
-    }
-
     if (!ack.m_spend_secret_key) {
         // for watch-only wallet, simply copy the known output pubkey
         in_ephemeral.pub = out_key;

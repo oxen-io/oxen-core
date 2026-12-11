@@ -780,14 +780,8 @@ bool construct_tx_with_tx_key(
     tx.extra = extra;
     crypto::public_key txkey_pub;
 
-    if (tx.type == txtype::stake) {
-        crypto::secret_key tx_sk{tx_key};
-        if (!hwdev.update_staking_tx_secret_key(tx_sk)) {
-            log::warning(globallogcat, "Failed to add tx secret key to stake transaction");
-            return false;
-        }
-        cryptonote::add_tx_secret_key_to_tx_extra(tx.extra, tx_sk);
-    }
+    if (tx.type == txtype::stake)
+        cryptonote::add_tx_secret_key_to_tx_extra(tx.extra, tx_key);
 
     // if we have a stealth payment id, find it and encrypt it with the tx key now
     std::vector<tx_extra_field> tx_extra_fields;

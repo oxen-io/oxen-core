@@ -67,26 +67,12 @@ class WalletManagerImpl : public WalletManagerBase {
             const std::string& viewKeyString,
             const std::string& spendKeyString = "",
             uint64_t kdf_rounds = 1) override;
-    Wallet* createWalletFromDevice(
-            std::string_view path,
-            const std::string& password,
-            NetworkType nettype,
-            const std::string& deviceName,
-            uint64_t restoreHeight = 0,
-            const std::string& subaddressLookahead = "",
-            uint64_t kdf_rounds = 1,
-            WalletListener* listener = nullptr) override;
     bool closeWallet(Wallet* wallet, bool store = true) override;
     bool walletExists(std::string_view path) override;
     bool verifyWalletPassword(
             std::string_view keys_file_name,
             const std::string& password,
             bool no_spend_key,
-            uint64_t kdf_rounds = 1) const override;
-    bool queryWalletDevice(
-            Wallet::Device& device_type,
-            std::string_view keys_file_name,
-            const std::string& password,
             uint64_t kdf_rounds = 1) const override;
     std::vector<std::string> findWallets(std::string_view path) override;
     std::string errorString() const override;
