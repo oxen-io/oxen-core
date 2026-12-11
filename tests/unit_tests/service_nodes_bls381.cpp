@@ -659,3 +659,30 @@ TEST(service_nodes_bls381, block_confirming_activation_with_keyless_node_rejecte
     EXPECT_EQ(state.service_nodes_infos, infos_before);
     EXPECT_EQ(state.unconfirmed_l2_txes.size(), 2);
 }
+
+TEST(service_nodes_bls381, own_key_mismatch_message) {
+    service_nodes::service_node_keys keys;
+    keys.pub_bls381 = bls381_pubkey(1);
+
+    EXPECT_FALSE(service_nodes::own_bls381_key_mismatch(keys, {}));
+    EXPECT_FALSE(service_nodes::own_bls381_key_mismatch(keys, bls381_pubkey(1)));
+
+    auto mismatch = service_nodes::own_bls381_key_mismatch(keys, bls381_pubkey(2));
+    ASSERT_TRUE(mismatch);
+    EXPECT_NE(mismatch->find("{}"_format(bls381_pubkey(1))), std::string::npos) << *mismatch;
+    EXPECT_NE(mismatch->find("{}"_format(bls381_pubkey(2))), std::string::npos) << *mismatch;
+    EXPECT_NE(mismatch->find("reject every uptime proof"), std::string::npos) << *mismatch;
+    EXPECT_NE(mismatch->find("reloads the correct key"), std::string::npos) << *mismatch;
+
+    // Loading a different key for this node is logged, but is otherwise applied as for any node.
+    auto state = make_state();
+    test_node me;
+    keys.pub = me.pubkey;
+    add_node(state, me.pubkey, bls381_pubkey(1));
+    eth::event::BLS381PubkeysLoaded loaded{1000};
+    loaded.pubkeys = {{me.pubkey, bls381_pubkey(2)}};
+    auto confirm = confirm_at(state);
+    confirm.my_keys = &keys;
+    EXPECT_TRUE(state.process_confirmed_event(loaded, confirm).success);
+    EXPECT_EQ(find_info(state, me.pubkey)->bls381_public_key, bls381_pubkey(2));
+}

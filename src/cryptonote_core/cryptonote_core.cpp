@@ -2772,6 +2772,16 @@ void core::do_uptime_proof_call() {
                 return;
             }
 
+            // The proof is still sent: whether it is accepted is up to the network, which rejects
+            // it while the mismatch lasts.
+            if (auto mismatch = service_nodes::own_bls381_key_mismatch(
+                        m_service_keys, sn_info.bls381_public_key))
+                log::error(
+                        globallogcat,
+                        fg(fmt::terminal_color::red) | fmt::emphasis::bold,
+                        "{}",
+                        *mismatch);
+
             {
                 std::vector<crypto::public_key> sn_pks;
                 auto sns = service_node_list.get_service_node_list_state();

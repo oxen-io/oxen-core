@@ -471,6 +471,26 @@ service_node_list::service_node_list(cryptonote::Blockchain& blockchain) :
 // visible. `service_node_list_transient_storage` uses the pimpl pattern to hide the decl.
 service_node_list::~service_node_list() = default;
 
+std::optional<std::string> own_bls381_key_mismatch(
+        const service_node_keys& keys, const eth::bls381_public_key& recorded) {
+    if (!recorded || recorded == keys.pub_bls381)
+        return std::nullopt;
+    return "BLS12-381 key mismatch: this service node's own BLS12-381 pubkey is {}, but the pubkey "
+           "recorded for it from the rewards contract is {}.  The network will reject every uptime "
+           "proof from this service node until the rewards contract owner reloads the correct "
+           "key."_format(keys.pub_bls381, recorded);
+}
+
+// Logs the error for this service node's own BLS12-381 key differing from `recorded`, if it does.
+static void log_own_bls381_key_mismatch(
+        const service_node_keys* keys, const eth::bls381_public_key& recorded) {
+    if (!keys)
+        return;
+    if (auto mismatch = own_bls381_key_mismatch(*keys, recorded))
+        log::error(
+                globallogcat, fg(fmt::terminal_color::red) | fmt::emphasis::bold, "{}", *mismatch);
+}
+
 void service_node_list::init() {
     std::lock_guard lock(m_sn_mutex);
     if (blockchain.get_network_version() < hf::hf9_service_nodes) {
@@ -497,6 +517,11 @@ void service_node_list::init() {
     }
 
     verify_rewards_db_values(blockchain, m_state);
+
+    if (m_service_node_keys)
+        if (auto it = m_state.service_nodes_infos.find(m_service_node_keys->pub);
+            it != m_state.service_nodes_infos.end())
+            log_own_bls381_key_mismatch(m_service_node_keys, it->second->bls381_public_key);
 }
 
 template <std::predicate<const service_node_info&> UnaryPredicate>
@@ -2323,6 +2348,8 @@ service_node_list::state_t::confirm_result service_node_list::state_t::confirm_r
                     "Confirmed service node registration from ethereum: {} on height: {}",
                     key,
                     confirm.confirmed_height);
+        if (confirm.my_keys && confirm.my_keys->pub == key)
+            log_own_bls381_key_mismatch(confirm.my_keys, service_node_info->bls381_public_key);
         insert_info(key, std::move(service_node_info));
         result.success = true;
         result.need_swarm_update = true;
@@ -2722,6 +2749,8 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         if (auto it = service_nodes_infos.find(snpk); it != service_nodes_infos.end()) {
             duplicate_info(it->second).bls381_public_key = bls381_pubkey;
             recorded++;
+            if (confirm.my_keys && confirm.my_keys->pub == snpk)
+                log_own_bls381_key_mismatch(confirm.my_keys, bls381_pubkey);
         } else if (auto node = std::find_if(
                            recently_removed_nodes.begin(),
                            recently_removed_nodes.end(),

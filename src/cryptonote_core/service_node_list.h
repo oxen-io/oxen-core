@@ -494,6 +494,13 @@ std::optional<std::string> proof_key_mismatch(
         cryptonote::hf hf_version,
         bool bls381_active);
 
+// Returns the error to log when a service node's own BLS12-381 pubkey (`keys.pub_bls381`) differs
+// from the pubkey recorded for it from the rewards contract, or nullopt if they match or none is
+// recorded.  Such a node's uptime proofs are all rejected by the network (see proof_key_mismatch),
+// and this is what tells its operator why.
+std::optional<std::string> own_bls381_key_mismatch(
+        const service_node_keys& keys, const eth::bls381_public_key& recorded);
+
 struct service_node_address {
     crypto::public_key sn_pubkey;
     eth::bls_public_key bls_pubkey;
