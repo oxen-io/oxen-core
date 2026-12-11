@@ -27,13 +27,15 @@ struct L2StateChange {
     L2StateChange(uint64_t chain_id, uint64_t l2_height) :
             chain_id{chain_id}, l2_height{l2_height} {}
 
+    // Serializes the fields that begin the original exit request, exit, staking requirement and
+    // purge events: a version value, the L2 chain ID and the L2 height.  The version has always been
+    // written as 0 and nothing reads it, and the chain ID is the same in every event of a network.
+    // Both are still written, and the version is skipped when reading, so that the serialized form
+    // of those events does not change.  A new event must not use this.
     template <class Archive>
-    void serialize_base_fields(Archive& ar, uint8_t* version) {
-        // if version is nullptr then serialize a 0 version with a throwaway value
-        [[maybe_unused]] uint8_t version_zero = 0;
-        if (!version)
-            version = &version_zero;
-        field_varint(ar, "version", *version);
+    void serialize_legacy_base_fields(Archive& ar) {
+        uint8_t version = 0;
+        field_varint(ar, "version", version);
         field_varint(ar, "chain_id", chain_id);
         field_varint(ar, "l2_height", l2_height);
     }
@@ -118,7 +120,7 @@ struct ServiceNodeExitRequest : L2StateChange {
 
     template <class Archive>
     void serialize_object(Archive& ar) {
-        serialize_base_fields(ar, nullptr);
+        serialize_legacy_base_fields(ar);
         field(ar, "bls_pubkey", bls_pubkey);
     }
 
@@ -142,7 +144,7 @@ struct ServiceNodeExit : L2StateChange {
 
     template <class Archive>
     void serialize_object(Archive& ar) {
-        serialize_base_fields(ar, nullptr);
+        serialize_legacy_base_fields(ar);
         field(ar, "bls_pubkey", bls_pubkey);
         field_varint(ar, "returned_amount", returned_amount);
     }
@@ -163,7 +165,7 @@ struct StakingRequirementUpdated : L2StateChange {
 
     template <class Archive>
     void serialize_object(Archive& ar) {
-        serialize_base_fields(ar, nullptr);
+        serialize_legacy_base_fields(ar);
         field_varint(ar, "staking_requirement", staking_requirement);
     }
 
@@ -192,7 +194,7 @@ struct ServiceNodePurge : L2StateChange {
 
     template <class Archive>
     void serialize_object(Archive& ar) {
-        serialize_base_fields(ar, nullptr);
+        serialize_legacy_base_fields(ar);
         field(ar, "bls_pubkey", bls_pubkey);
     }
 
