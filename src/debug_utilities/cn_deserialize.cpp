@@ -156,6 +156,46 @@ struct extra_printer {
         return "Ethereum Service Node Purge: L2 0x{:x}@{}, BLS pub: {}"_format(
                 x.chain_id, x.l2_height, x.bls_pubkey);
     }
+    std::string operator()(const eth::event::NewServiceNodeV3& x) {
+        std::vector<std::string> contributors;
+        for (const auto& contributor : x.contributors)
+            contributors.push_back("{{address: {}, beneficiary: {}, amount: {}}}"_format(
+                    contributor.address, contributor.beneficiary, print_money(contributor.amount)));
+        return "New Ethereum Service Node v3: L2 @{}, SN: {}, BLS12-381 pub: {}, fee: {}, "
+               "contributors: [{}], signature: {}"_format(
+                       x.l2_height,
+                       x.sn_pubkey,
+                       x.bls381_pubkey,
+                       x.fee,
+                       fmt::join(contributors, ", "),
+                       x.ed_signature);
+    }
+    std::string operator()(const eth::event::ServiceNodeExitRequestV2& x) {
+        return "Ethereum Service Node Exit Request v2: L2 @{}, SN: {}"_format(
+                x.l2_height, x.sn_pubkey);
+    }
+    std::string operator()(const eth::event::ServiceNodeExitV2& x) {
+        return "Ethereum Service Node Exit v2: L2 @{}, SN: {}, returned: {}"_format(
+                x.l2_height, x.sn_pubkey, print_money(x.returned_amount));
+    }
+    std::string operator()(const eth::event::StakingRequirementUpdatedV2& x) {
+        return "Ethereum Staking Requirement Update v2: L2 @{}, new staking requirement: {}"_format(
+                x.l2_height, print_money(x.staking_requirement));
+    }
+    std::string operator()(const eth::event::ServiceNodePurgeV2& x) {
+        return "Ethereum Service Node Purge v2: L2 @{}, SN: {}"_format(x.l2_height, x.sn_pubkey);
+    }
+    std::string operator()(const eth::event::BLS381PubkeysLoaded& x) {
+        std::vector<std::string> pubkeys;
+        for (const auto& [sn_pubkey, bls381_pubkey] : x.pubkeys)
+            pubkeys.push_back("{{SN: {}, BLS12-381 pub: {}}}"_format(sn_pubkey, bls381_pubkey));
+        return "Ethereum BLS12-381 Pubkeys Loaded: L2 @{}, pubkeys: [{}]"_format(
+                x.l2_height, fmt::join(pubkeys, ", "));
+    }
+    std::string operator()(const eth::event::BLS381Activated& x) {
+        return "Ethereum BLS12-381 Activated: L2 @{}, total nodes: {}"_format(
+                x.l2_height, x.total_nodes);
+    }
 };
 
 static void print_extra_fields(const std::vector<cryptonote::tx_extra_field>& fields) {

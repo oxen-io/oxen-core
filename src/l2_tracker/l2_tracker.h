@@ -9,6 +9,8 @@
 #include <forward_list>
 #include <ranges>
 #include <shared_mutex>
+#include <tuple>
+#include <type_traits>
 #include <unordered_set>
 
 #include "crypto/crypto.h"
@@ -27,9 +29,18 @@ struct public_key;
 
 namespace eth {
 
+namespace detail {
+    // True if `Recent` is RecentEvents<Event>.  (Spelling that out with std::is_same_v would name
+    // RecentEvents<Event>, which is ill-formed for a type that is not an event.)
+    template <typename Recent, typename Event>
+    constexpr bool holds_events_of = false;
+    template <typename Event>
+    constexpr bool holds_events_of<RecentEvents<Event>, Event> = true;
+}  // namespace detail
+
 struct L2State {
-    static constexpr uint8_t MIN_VERSION = 1;
-    static constexpr uint8_t MAX_VERSION = 1;
+    static constexpr uint8_t MIN_VERSION = 2;
+    static constexpr uint8_t MAX_VERSION = 2;
     uint8_t version = MAX_VERSION;
     uint64_t chain_id;
     std::string rewards_contract;
@@ -37,11 +48,37 @@ struct L2State {
     uint64_t latest_height = 0;
     uint64_t synced_height = 0;
 
-    // l2_height => recent events at that height
-    RecentEvents<event::NewServiceNodeV2> recent_regs;
-    RecentEvents<event::ServiceNodeExitRequest> recent_unlocks;
-    RecentEvents<event::ServiceNodeExit> recent_exits;
-    RecentEvents<event::StakingRequirementUpdated> recent_req_changes;
+    // The recent events of each type that the L2 logs give rise to, keyed by the event with the L2
+    // height at which it occurred.
+    using recent_events_t = std::tuple<
+            RecentEvents<event::NewServiceNodeV2>,
+            RecentEvents<event::ServiceNodeExitRequest>,
+            RecentEvents<event::ServiceNodeExit>,
+            RecentEvents<event::StakingRequirementUpdated>,
+            RecentEvents<event::NewServiceNodeV3>,
+            RecentEvents<event::ServiceNodeExitRequestV2>,
+            RecentEvents<event::ServiceNodeExitV2>,
+            RecentEvents<event::StakingRequirementUpdatedV2>,
+            RecentEvents<event::BLS381PubkeysLoaded>,
+            RecentEvents<event::BLS381Activated>>;
+    recent_events_t recent_events;
+
+    // True for the event types that come from L2 logs and so are held in `recent_events`.
+    template <typename Event>
+    static constexpr bool from_logs = []<typename... T>(std::type_identity<std::tuple<T...>>) {
+        return (detail::holds_events_of<T, Event> || ...);
+    }(std::type_identity<recent_events_t>{});
+
+    template <typename Event>
+        requires from_logs<Event>
+    RecentEvents<Event>& recent() {
+        return std::get<RecentEvents<Event>>(recent_events);
+    }
+    template <typename Event>
+        requires from_logs<Event>
+    const RecentEvents<Event>& recent() const {
+        return std::get<RecentEvents<Event>>(recent_events);
+    }
 
     std::map<uint64_t, uint64_t> reward_rate;
 };
@@ -346,11 +383,23 @@ class L2Tracker {
 
     // Returns true/false for whether we have recently observed the given event from the L2 tracker
     // logs.  This is used for pulse confirmation voting.
-    bool get_vote_for(const event::NewServiceNodeV2& reg) const;
-    bool get_vote_for(const event::ServiceNodeExit& exit) const;
-    bool get_vote_for(const event::ServiceNodeExitRequest& unlock) const;
-    bool get_vote_for(const event::StakingRequirementUpdated& req_change) const;
+    template <typename Event>
+        requires L2State::from_logs<Event> && (!std::same_as<Event, event::BLS381Activated>)
+    bool get_vote_for(const Event& e) const {
+        std::shared_lock lock{mutex};
+        return state.recent<Event>().contains(e);
+    }
+
+    // Purges are not L2 events, so these vote for a purge if the node is purgeable (see
+    // is_node_purgeable) at the time of the vote.
     bool get_vote_for(const event::ServiceNodePurge& purge) const;
+    bool get_vote_for(const event::ServiceNodePurgeV2& purge) const;
+
+    // Votes for an activation only if, as well as the event having been seen, every registered
+    // service node has a BLS12-381 key: an activation that leaves a node without a key would make
+    // the block that confirms it invalid.
+    bool get_vote_for(const event::BLS381Activated& activation) const;
+
     bool get_vote_for(const std::monostate&) const { return false; }
 
     // Returns a copy of the current full L2 tracking state (excluding in-contract nodes for
@@ -381,9 +430,11 @@ class L2Tracker {
     void prune_old_states();
 
     // Must hold shared lock (or stronger) on the l2 tracker *and* the blockchain while calling!
-    // This is the meat of get_vote_for ServiceNodePurge, but is also used internally when deciding
-    // whether to put things in the mempool.
-    bool is_node_purgeable(const bls_public_key& bls_pubkey) const;
+    // Returns true if the registered service node with the given pubkey is missing from the
+    // contract node list of the last purge list update, and is old enough that it should have been
+    // in it. This is the meat of the purge votes, but is also used internally when deciding whether
+    // to put things in the mempool.
+    bool is_node_purgeable(const crypto::public_key& sn_pubkey) const;
 
     std::mutex update_logs_mutex;
     std::condition_variable update_logs_cv;

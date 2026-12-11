@@ -156,10 +156,7 @@ static inline uint64_t reward_height(uint64_t l2_height, uint64_t reward_update_
 
 void L2Tracker::prune_old_states() {
     const auto expiry = state.latest_height - std::min(state.latest_height, HIST_SIZE);
-    state.recent_regs.expire(expiry);
-    state.recent_unlocks.expire(expiry);
-    state.recent_exits.expire(expiry);
-    state.recent_req_changes.expire(expiry);
+    std::apply([expiry](auto&... recent) { (recent.expire(expiry), ...); }, state.recent_events);
     auto reward_exp = reward_height(expiry, core.get_net_config().L2_REWARD_POOL_UPDATE_BLOCKS);
     state.reward_rate.erase(state.reward_rate.begin(), state.reward_rate.lower_bound(reward_exp));
 }
@@ -569,19 +566,18 @@ void L2Tracker::update_logs_internal() {
                             continue;
                         }
                         try {
-                            auto tx = get_log_event(state.chain_id, log);
+                            auto tx = get_log_event(
+                                    state.chain_id, log, core.blockchain.get_network_version());
                             add_to_mempool(tx);
-                            if (auto* reg = std::get_if<event::NewServiceNodeV2>(&tx))
-                                state.recent_regs.add(std::move(*reg), *log.blockNumber);
-                            else if (auto* ul = std::get_if<event::ServiceNodeExitRequest>(&tx))
-                                state.recent_unlocks.add(std::move(*ul), *log.blockNumber);
-                            else if (auto* exit = std::get_if<event::ServiceNodeExit>(&tx))
-                                state.recent_exits.add(std::move(*exit), *log.blockNumber);
-                            else if (auto* req = std::get_if<event::StakingRequirementUpdated>(&tx))
-                                state.recent_req_changes.add(std::move(*req), *log.blockNumber);
-                            else {
-                                assert(tx.index() == 0);
-                            }
+                            std::visit(
+                                    [this, &log]<typename Event>(Event& e) {
+                                        if constexpr (L2State::from_logs<Event>)
+                                            state.recent<Event>().add(
+                                                    std::move(e), *log.blockNumber);
+                                        else
+                                            assert((std::is_same_v<Event, std::monostate>));
+                                    },
+                                    tx);
                         } catch (const std::exception& e) {
 
                             fmt::memory_buffer buffer{};
@@ -680,20 +676,26 @@ void L2Tracker::generate_purge_transactions() {
                     // contributors will be empty for nodes which did not transition with HF21, and
                     // those nodes will not be in the contract but should be purged by
                     // decommission->deregister rather than this mechanism
-                    if (!info.contributors.empty() && is_node_purgeable(info.bls_public_key))
+                    if (!info.contributors.empty() && is_node_purgeable(pubkey))
                         to_purge.emplace_back(pubkey, info.bls_public_key);
                 });
     }
 
-    if (!to_purge.empty()) {
-        event::ServiceNodePurge purge{state.chain_id, purge_state.latest_height};
-        for (auto& [pk, bls] : to_purge) {
-            log::warning(
-                    logcat,
-                    "service node {} (bls: {}) is not in the L2 rewards "
-                    "contract; generating a purge tx",
-                    pk,
-                    bls);
+    const bool purge_v2 =
+            core.blockchain.get_network_version() >= cryptonote::feature::BLS381_EVENTS;
+    for (auto& [pk, bls] : to_purge) {
+        log::warning(
+                logcat,
+                "service node {} (bls: {}) is not in the L2 rewards contract; generating a purge "
+                "tx",
+                pk,
+                bls);
+        if (purge_v2) {
+            event::ServiceNodePurgeV2 purge{purge_state.latest_height};
+            purge.sn_pubkey = pk;
+            add_to_mempool(purge);
+        } else {
+            event::ServiceNodePurge purge{state.chain_id, purge_state.latest_height};
             purge.bls_pubkey = bls;
             add_to_mempool(purge);
         }
@@ -999,45 +1001,41 @@ void L2Tracker::enable_proxy(oxenmq::OxenMQ& omq, std::filesystem::path whitelis
     l2_proxy = std::make_unique<L2Proxy>(omq, *this, std::move(whitelist));
 }
 
-bool L2Tracker::get_vote_for(const event::NewServiceNodeV2& reg) const {
-    std::shared_lock lock{mutex};
-    return state.recent_regs.contains(reg);
-}
-bool L2Tracker::get_vote_for(const event::ServiceNodeExit& exit) const {
-    std::shared_lock lock{mutex};
-    return state.recent_exits.contains(exit);
-}
-bool L2Tracker::get_vote_for(const event::ServiceNodeExitRequest& unlock) const {
-    std::shared_lock lock{mutex};
-    return state.recent_unlocks.contains(unlock);
-}
-bool L2Tracker::get_vote_for(const event::StakingRequirementUpdated& req_change) const {
-    std::shared_lock lock{mutex};
-    return state.recent_req_changes.contains(req_change);
-}
 bool L2Tracker::get_vote_for(const event::ServiceNodePurge& purge) const {
-    // This works a little differently from votes for real L2 events, above: unlike real events,
-    // there isn't an L2 authority that we are confirming, but rather this is an oxen-generated
-    // event that we either agree or disagree with.
+    // This works a little differently from votes for real L2 events: unlike real events, there
+    // isn't an L2 authority that we are confirming, but rather this is an oxen-generated event that
+    // we either agree or disagree with.
     auto locks = tools::shared_locks(mutex, core.blockchain);
-    return is_node_purgeable(purge.bls_pubkey);
+    auto pk = core.service_node_list.find_public_key(purge.bls_pubkey);
+    return pk && is_node_purgeable(pk);
 }
-bool L2Tracker::is_node_purgeable(const bls_public_key& bls_pubkey) const {
+bool L2Tracker::get_vote_for(const event::ServiceNodePurgeV2& purge) const {
+    auto locks = tools::shared_locks(mutex, core.blockchain);
+    return is_node_purgeable(purge.sn_pubkey);
+}
+bool L2Tracker::get_vote_for(const event::BLS381Activated& activation) const {
+    {
+        std::shared_lock lock{mutex};
+        if (!state.recent<event::BLS381Activated>().contains(activation))
+            return false;
+    }
+    return core.service_node_list.all_registered_have_bls381_key();
+}
+bool L2Tracker::is_node_purgeable(const crypto::public_key& sn_pubkey) const {
     if (purge_state.in_contract.empty())
         return false;  // we've somehow failed to get any node list
 
-    if (purge_state.in_contract.count(bls_pubkey))
-        return false;  // something changed, and the node is in the contract now
-
-    auto pk = core.service_node_list.find_public_key(bls_pubkey);
-    if (!pk)
-        return false;  // Doesn't exist on the oxen side anymore
-
     std::optional<uint64_t> reg_height;
-    core.service_node_list.if_service_node(
-            pk, [&](const auto& info) { reg_height = info.registration_height; });
+    bls_public_key bls_pubkey{};
+    core.service_node_list.if_service_node(sn_pubkey, [&](const auto& info) {
+        reg_height = info.registration_height;
+        bls_pubkey = info.bls_public_key;
+    });
     if (!reg_height)
         return false;  // Not a registered service node
+
+    if (!bls_pubkey || purge_state.in_contract.count(bls_pubkey))
+        return false;  // something changed, and the node is in the contract now
 
     if (*reg_height + core.get_net_config().L2_NODE_LIST_PURGE_MIN_OXEN_AGE >=
         core.blockchain.get_current_blockchain_height())

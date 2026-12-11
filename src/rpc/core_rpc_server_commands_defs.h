@@ -276,6 +276,26 @@ struct GET_HEIGHT : PUBLIC, LEGACY, NO_ARGS {
 ///         be a primary wallet address, wallet subaddress, or a plain public key.
 ///       - `backup_owner` -- an optional backup owner who also has permission to edit the
 ///         record.
+///     - For an L2 event transaction, `type` names the event and the other keys are its fields.
+///       Every one has `l2_height`, the height of the L2 block that the event is from; the others
+///       are, for each `type`:
+///       - `ethereum_new_service_node_v2`: `service_node_pubkey`, `bls_pubkey` (BN254), `signature`
+///         (Ed25519), `fee` (in hundredths of a percent) and `contributors` (each with `address`,
+///         `beneficiary` and `amount`).
+///       - `ethereum_new_service_node_v3`: as `ethereum_new_service_node_v2`, but with
+///         `bls381_pubkey` (the node's BLS12-381 pubkey) in place of `bls_pubkey`.
+///       - `ethereum_service_node_exit_request`: `bls_pubkey`.
+///       - `ethereum_service_node_exit_request_v2`: `service_node_pubkey`.
+///       - `ethereum_service_node_exit`: `bls_pubkey`, `returned_amount`.
+///       - `ethereum_service_node_exit_v2`: `service_node_pubkey`, `returned_amount`.
+///       - `ethereum_staking_requirement_update` and `ethereum_staking_requirement_update_v2`:
+///         `staking_requirement`.
+///       - `ethereum_service_node_purge`: `bls_pubkey`.
+///       - `ethereum_service_node_purge_v2`: `service_node_pubkey`.
+///       - `ethereum_bls381_pubkeys_loaded`: `bls381_pubkeys`, a list of the loaded keys, each
+///         with `service_node_pubkey` and `bls381_pubkey`.
+///       - `ethereum_bls381_activated`: `total_nodes`, the number of nodes in the contract when it
+///         switched to BLS12-381 keys.
 ///   - `stake_amount` -- Set to the calculated transaction stake amount (only applicable if the
 ///     transaction is a service node registration or stake).
 /// - `mempool_key_images` -- dict of spent key images of mempool transactions.  Only included
@@ -2174,7 +2194,9 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 /// - `registrations` -- array of unconfirmed registration events.  Once confirmed, these
 ///   will become new active Oxen service nodes.  Each element is a dict containing fields:
 ///   - `sn_pubkey` -- the service node pubkey of the registration.
-///   - `bls_pubkey` -- the BLS pubkey of the registration.
+///   - `bls_pubkey` -- the BN254 pubkey of a registration with a BN254 key.
+///   - `bls381_pubkey` -- the BLS12-381 pubkey of a registration with a BLS12-381 key, which the
+///     rewards contract emits instead once it has switched to BLS12-381 keys.
 ///   - `signature` -- the Oxen Ed25519 signature (i.e. signed by the sn_pubkey) of the
 ///     registration.  (Note that this is note the same as the BLS signature, which is verified in
 ///     the contract and not observed by the Oxen chain).
@@ -2188,14 +2210,16 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 /// - `unlocks` -- array of mined but not yet confirmed exit requests.  Once confirmed, these
 ///   will initiate the unlock timer after which the service node leaves active duty and can be
 ///   redeemed.  Fields:
-///   - `bls_pubkey` -- BLS pubkey of the node to start unlocking
+///   - `bls_pubkey` -- BLS pubkey of the node to start unlocking; for an exit request from after
+///     the rewards contract's switch to BLS12-381 keys, `sn_pubkey` is given instead.
 ///   - SN info (see below)
 ///   - common fields (see below)
 ///
 /// - `exits`, `liquidations` -- array of exits and liquidations, respectively, arriving from the L2
 ///   communicating service nodes that have been removed from the contract.  Once confirmed, these
 ///   also remove and unlock contributors' stakes.  Each element contains fields:
-///   - `bls_pubkey` -- BLS pubkey of the node removed from the smart contract
+///   - `bls_pubkey` -- BLS pubkey of the node removed from the smart contract; for an exit from
+///     after the rewards contract's switch to BLS12-381 keys, `sn_pubkey` is given instead.
 ///   - `returned_amount` -- amount of SESH that is returned to contributors.  For normal unlocks
 ///     (i.e. nodes that completed an unlock without getting deregistered) this is the full service
 ///     node stake; for deregistrations this will have a small penalty removed (which is incurred by
@@ -2208,8 +2232,22 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///   are typically only the result of some adverse network event (such as an L2 rollback) and serve
 ///   to let oxend sync the network state with what exists in the contract.  Each element contains
 ///   fields:
-///   - `bls_pubkey` -- the BLS pubkey that exists in oxend, but not in the contract.
+///   - `bls_pubkey` -- the BLS pubkey that exists in oxend, but not in the contract; from hard fork
+///     23, purges name the node by `sn_pubkey` instead.
 ///   - SN info (see below)
+///   - common fields (see below)
+///
+/// - `bls381_pubkeys_loaded` -- array of the loadings of service nodes' BLS12-381 pubkeys into the
+///   rewards contract, which oxend records for the registered and recently removed nodes that they
+///   name.  Each element contains fields:
+///   - `pubkeys` -- the loaded keys, each a dict of `service_node_pubkey` and `bls381_pubkey`.
+///   - common fields (see below)
+///
+/// - `bls381_activations` -- array of the rewards contract's switch from BN254 to BLS12-381 keys
+///   (and of repeats of the event after the switch).  Each element contains fields:
+///   - `total_nodes` -- the number of nodes in the contract when it emitted the event.
+///   - `all_have_bls381_pubkeys` -- true if every registered service node has a recorded BLS12-381
+///     pubkey, which is required for the switch to be confirmed.
 ///   - common fields (see below)
 ///
 /// - `staking_requirement_updates` -- array of staking requirement changes; these are emitted in
@@ -2221,12 +2259,12 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///     the rpc call), in atomic SESH.
 ///   - common fields (see below)
 ///
-/// - SN info fields, included for events including a BLS public key (basically everything except
-///   staking requirement update events), will attempt a lookup of the public key in the registered
-///   and recently removed oxen service node lists.  If a registered node is found then a key
-///   `registered` is included with a value set to the same info as returned by `get_service_nodes`.
-///   If a matching recently removed node is found then `recently_removed` will be set to a dict
-///   containing fields:
+/// - SN info fields, included for events that name a service node (basically everything except
+///   staking requirement updates and the BLS12-381 key loadings and activations), will attempt a
+///   lookup of the node in the registered and recently removed oxen service node lists.  If a
+///   registered node is found then a key `registered` is included with a value set to the same info
+///   as returned by `get_service_nodes`. If a matching recently removed node is found then
+///   `recently_removed` will be set to a dict containing fields:
 ///   - `height` -- the (Oxen) height at which the service node left registered status.
 ///   - `liquidation_height` -- the (Oxen) height at which the Oxen network will begin allowing
 ///     liquidation signatures (to allow liquidation via the smart contract).
@@ -2238,7 +2276,8 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///
 /// - Common fields included in all of the above entries:
 ///   - `chain_id` -- the ethereum chain ID of the L2 network from which this pending state chain
-///     arrived.
+///     arrived.  Only the events from before the rewards contract's switch to BLS12-381 keys carry
+///     it; it is omitted for the others.
 ///   - `l2_height` -- the height on the L2 network which contained this state change.
 ///   - `height` -- the Oxen chain height when this transaction was first mined.  Will be 0 if
 ///     this event is a mempool event (for `include_mempool` requests).

@@ -271,6 +271,16 @@ class core_rpc_server {
             const eth::bls_public_key& blspk,
             bool is_bt,
             std::function<void(const service_nodes::service_node_info&)> extra_call = nullptr);
+    void add_event_sn_info(
+            json& entry,
+            const crypto::public_key& pubkey,
+            bool is_bt,
+            std::function<void(const service_nodes::service_node_info&)> extra_call = nullptr);
+    void add_event_sn_details(
+            json& entry,
+            const crypto::public_key& pubkey,
+            bool is_bt,
+            std::function<void(const service_nodes::service_node_info&)> extra_call);
     void add_event_details(
             GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV2& newsn);
     void add_event_details(
@@ -285,6 +295,28 @@ class core_rpc_server {
             const eth::event::StakingRequirementUpdated& stake_upd);
     void add_event_details(
             GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurge& purge);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV3& newsn);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            json&& entry,
+            const eth::event::ServiceNodeExitRequestV2& exit_req);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodeExitV2& exit);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            json&& entry,
+            const eth::event::StakingRequirementUpdatedV2& stake_upd);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurgeV2& purge);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            json&& entry,
+            const eth::event::BLS381PubkeysLoaded& loaded);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            json&& entry,
+            const eth::event::BLS381Activated& activation);
 
     core& m_core;
     nodetool::node_server& m_p2p;

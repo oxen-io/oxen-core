@@ -14,6 +14,11 @@ namespace event {
     extern const crypto::hash ServiceNodeExitRequest;
     extern const crypto::hash ServiceNodeExit;
     extern const crypto::hash StakingRequirementUpdated;
+    extern const crypto::hash NewServiceNodeV3;
+    extern const crypto::hash ServiceNodeExitRequestV2;
+    extern const crypto::hash ServiceNodeExitV2;
+    extern const crypto::hash BLS381PubkeysLoaded;
+    extern const crypto::hash BLS381Activated;
 
 }  // namespace event
 

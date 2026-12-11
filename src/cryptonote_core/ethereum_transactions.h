@@ -23,6 +23,14 @@ bool extract_event(const cryptonote::transaction& tx, Event& evt, std::string* f
     return false;
 }
 
+// Returns true if every key that a BLS381PubkeysLoaded event loads is a valid BLS12-381 public key.
+// A transaction with an invalid one is invalid, so that a confirmed event can never give a node an
+// unusable key.
+bool validate_bls381_pubkeys(
+        const event::BLS381PubkeysLoaded& loaded,
+        const cryptonote::transaction& tx,
+        std::string* reason);
+
 template <std::derived_from<event::L2StateChange> Event>
 bool validate_event_tx(
         cryptonote::hf hf_version, const cryptonote::transaction& tx, std::string* reason) {
@@ -45,6 +53,8 @@ bool validate_event_tx(
             *reason = "{} tx's L2 event is missing l2_height"_format(tx);
         return false;
     }
+    if constexpr (std::is_same_v<Event, event::BLS381PubkeysLoaded>)
+        return validate_bls381_pubkeys(evt, tx, reason);
     return true;
 }
 

@@ -290,6 +290,10 @@ namespace feature {
     // hash in the p2p message must be omitted.  Before it, they are optional on receipt and the
     // separate signature is still required, because nodes that have not upgraded verify only that.
     constexpr auto PROOF_BLS381 = hf::hf23_larger_pulse;
+    // The transaction types of the L2 events of the rewards contract's switch from BN254 to
+    // BLS12-381 keys, and of the events that replace the BN254-keyed ones after it (see
+    // eth::event::NewServiceNodeV3 and the events after it), are valid from this hard fork.
+    constexpr auto BLS381_EVENTS = hf::hf23_larger_pulse;
 }  // namespace feature
 
 enum class network_type : uint8_t {

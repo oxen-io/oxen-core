@@ -3767,9 +3767,9 @@ bool Blockchain::is_node_removable(const eth::bls_public_key& bls_pubkey, bool l
     bool recently_removed = false;
     uint64_t liquid_height = 0;
     service_node_list.for_each_recently_removed_node([&](const auto& node) {
-        assert(node.info.bls_public_key &&
-               "Invalid null key got inserted into the recently removed list");
-        if (bls_pubkey == node.info.bls_public_key) {
+        // A node registered with a BLS12-381 key has no BN254 key, and so is not removable with a
+        // BN254 signature.
+        if (node.info.bls_public_key && bls_pubkey == node.info.bls_public_key) {
             recently_removed = true;
             liquid_height = node.liquidation_height;
             return true;
@@ -3812,7 +3812,14 @@ bool Blockchain::is_node_removable(const eth::bls_public_key& bls_pubkey, bool l
                             std::is_same_v<Event, eth::event::ServiceNodeExitRequest> ||
                             std::is_same_v<Event, eth::event::ServiceNodeExit> ||
                             std::is_same_v<Event, eth::event::StakingRequirementUpdated> ||
-                            std::is_same_v<Event, eth::event::ServiceNodePurge>);
+                            std::is_same_v<Event, eth::event::ServiceNodePurge> ||
+                            std::is_same_v<Event, eth::event::NewServiceNodeV3> ||
+                            std::is_same_v<Event, eth::event::ServiceNodeExitRequestV2> ||
+                            std::is_same_v<Event, eth::event::ServiceNodeExitV2> ||
+                            std::is_same_v<Event, eth::event::StakingRequirementUpdatedV2> ||
+                            std::is_same_v<Event, eth::event::ServiceNodePurgeV2> ||
+                            std::is_same_v<Event, eth::event::BLS381PubkeysLoaded> ||
+                            std::is_same_v<Event, eth::event::BLS381Activated>);
                 }
             });
 
@@ -3868,9 +3875,11 @@ std::unordered_map<eth::bls_public_key, bool> Blockchain::get_removable_nodes() 
     // Case 1: recently removed nodes
     size_t liq_count = 0;
     service_node_list.for_each_recently_removed_node([&](const auto& node) {
-        assert(node.info.bls_public_key &&
-               "Invalid null key got inserted into the recently removed list");
         const auto& blspk = node.info.bls_public_key;
+        // A node registered with a BLS12-381 key has no BN254 key, and so is not removable with a
+        // BN254 signature.
+        if (!blspk)
+            return;
         bool liquidatable = height >= node.liquidation_height;
         result.emplace(blspk, liquidatable);
         if (liquidatable)
@@ -3925,7 +3934,14 @@ std::unordered_map<eth::bls_public_key, bool> Blockchain::get_removable_nodes() 
                             std::is_same_v<Event, eth::event::ServiceNodeExitRequest> ||
                             std::is_same_v<Event, eth::event::ServiceNodeExit> ||
                             std::is_same_v<Event, eth::event::StakingRequirementUpdated> ||
-                            std::is_same_v<Event, eth::event::ServiceNodePurge>);
+                            std::is_same_v<Event, eth::event::ServiceNodePurge> ||
+                            std::is_same_v<Event, eth::event::NewServiceNodeV3> ||
+                            std::is_same_v<Event, eth::event::ServiceNodeExitRequestV2> ||
+                            std::is_same_v<Event, eth::event::ServiceNodeExitV2> ||
+                            std::is_same_v<Event, eth::event::StakingRequirementUpdatedV2> ||
+                            std::is_same_v<Event, eth::event::ServiceNodePurgeV2> ||
+                            std::is_same_v<Event, eth::event::BLS381PubkeysLoaded> ||
+                            std::is_same_v<Event, eth::event::BLS381Activated>);
                 }
             });
 

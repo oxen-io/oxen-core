@@ -837,6 +837,59 @@ namespace {
             set("l2_height", x.l2_height);
             set("bls_pubkey", x.bls_pubkey);
         }
+        void operator()(const eth::event::NewServiceNodeV3& x) {
+            set("type", "ethereum_new_service_node_v3");
+            set("l2_height", x.l2_height);
+            set("bls381_pubkey", x.bls381_pubkey);
+            set("service_node_pubkey", x.sn_pubkey);
+            set("signature", x.ed_signature);
+            set("fee", x.fee);
+            auto contributors = json::array();
+            for (auto& contributor : x.contributors) {
+                auto& c = contributors.emplace_back();
+                c["address"] = "{}"_format(contributor.address);
+                c["beneficiary"] = "{}"_format(contributor.beneficiary);
+                c["amount"] = contributor.amount;
+            }
+            set("contributors", contributors);
+        }
+        void operator()(const eth::event::ServiceNodeExitRequestV2& x) {
+            set("type", "ethereum_service_node_exit_request_v2");
+            set("l2_height", x.l2_height);
+            set("service_node_pubkey", x.sn_pubkey);
+        }
+        void operator()(const eth::event::ServiceNodeExitV2& x) {
+            set("type", "ethereum_service_node_exit_v2");
+            set("l2_height", x.l2_height);
+            set("service_node_pubkey", x.sn_pubkey);
+            set("returned_amount", x.returned_amount);
+        }
+        void operator()(const eth::event::StakingRequirementUpdatedV2& x) {
+            set("type", "ethereum_staking_requirement_update_v2");
+            set("l2_height", x.l2_height);
+            set("staking_requirement", x.staking_requirement);
+        }
+        void operator()(const eth::event::ServiceNodePurgeV2& x) {
+            set("type", "ethereum_service_node_purge_v2");
+            set("l2_height", x.l2_height);
+            set("service_node_pubkey", x.sn_pubkey);
+        }
+        void operator()(const eth::event::BLS381PubkeysLoaded& x) {
+            set("type", "ethereum_bls381_pubkeys_loaded");
+            set("l2_height", x.l2_height);
+            auto pubkeys = json::array();
+            for (const auto& [sn_pubkey, bls381_pubkey] : x.pubkeys) {
+                json_binary_proxy p{pubkeys.emplace_back(), format};
+                p["service_node_pubkey"] = sn_pubkey;
+                p["bls381_pubkey"] = bls381_pubkey;
+            }
+            set("bls381_pubkeys", std::move(pubkeys));
+        }
+        void operator()(const eth::event::BLS381Activated& x) {
+            set("type", "ethereum_bls381_activated");
+            set("l2_height", x.l2_height);
+            set("total_nodes", x.total_nodes);
+        }
 
         // Ignore these fields:
         void operator()(const tx_extra_padding&) {}
@@ -3293,10 +3346,28 @@ void core_rpc_server::add_event_sn_info(
     tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
     entry_hex["bls_pubkey"] = blspk;
 
-    const auto pubkey = m_core.service_node_list.find_public_key(blspk);
-    if (!pubkey)
-        return;
+    if (const auto pubkey = m_core.service_node_list.find_public_key(blspk))
+        add_event_sn_details(entry, pubkey, is_bt, std::move(extra_call));
+}
 
+// Like the above, for an event that names the node by its pubkey: sets the "sn_pubkey" field, and
+// the "registered" or "recently_removed" key if the node is one of those.
+void core_rpc_server::add_event_sn_info(
+        json& entry,
+        const crypto::public_key& pubkey,
+        bool is_bt,
+        std::function<void(const service_nodes::service_node_info&)> extra_call) {
+
+    tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
+    entry_hex["sn_pubkey"] = pubkey;
+    add_event_sn_details(entry, pubkey, is_bt, std::move(extra_call));
+}
+
+void core_rpc_server::add_event_sn_details(
+        json& entry,
+        const crypto::public_key& pubkey,
+        bool is_bt,
+        std::function<void(const service_nodes::service_node_info&)> extra_call) {
     auto top_height = m_core.blockchain.get_tail_id().first;
     auto removable = m_core.blockchain.get_removable_nodes();
 
@@ -3390,6 +3461,75 @@ void core_rpc_server::add_event_details(
     add_event_sn_info(entry, purge.bls_pubkey, pending.is_bt());
     pending.response["purges"].push_back(std::move(entry));
 }
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV3& newsn) {
+    add_event_sn_info(entry, newsn.sn_pubkey, pending.is_bt());
+
+    pending.response["registrations"].push_back(std::move(entry));
+    auto& res = pending.response["registrations"].back();
+    auto res_hex = pending.response_hex["registrations"].back();
+    res_hex["bls381_pubkey"] = newsn.bls381_pubkey;
+    res_hex["signature"] = newsn.ed_signature;
+    res["fee"] = newsn.fee * 0.01;
+    res["contributors"] = json::array();
+    auto& contr = res["contributors"];
+    for (const auto& it : newsn.contributors)
+        contr.push_back(json{
+                {"amount", it.amount},
+                {"address", "{}"_format(it.address)},
+                {"beneficiary", "{}"_format(it.beneficiary)},
+        });
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending,
+        json&& entry,
+        const eth::event::ServiceNodeExitRequestV2& exit_req) {
+    add_event_sn_info(entry, exit_req.sn_pubkey, pending.is_bt());
+    pending.response["unlocks"].push_back(std::move(entry));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodeExitV2& exit) {
+    bool is_liquidation = false;
+    add_event_sn_info(entry, exit.sn_pubkey, pending.is_bt(), [&](const auto& info) {
+        is_liquidation = info.staking_requirement == exit.returned_amount;
+    });
+
+    entry["returned_amount"] = exit.returned_amount;
+    pending.response[is_liquidation ? "liquidations" : "exits"].push_back(std::move(entry));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending,
+        json&& entry,
+        const eth::event::StakingRequirementUpdatedV2& stake_upd) {
+    entry["new_staking_requirement"] = stake_upd.staking_requirement;
+    entry["current_staking_requirement"] = m_core.service_node_list.get_staking_requirement();
+    pending.response["staking_requirement_updates"].push_back(std::move(entry));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurgeV2& purge) {
+    add_event_sn_info(entry, purge.sn_pubkey, pending.is_bt());
+    pending.response["purges"].push_back(std::move(entry));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::BLS381PubkeysLoaded& loaded) {
+    pending.response["bls381_pubkeys_loaded"].push_back(std::move(entry));
+    auto& res = pending.response["bls381_pubkeys_loaded"].back();
+    res["pubkeys"] = json::array();
+    auto& pubkeys = res["pubkeys"];
+    for (const auto& [sn_pubkey, bls381_pubkey] : loaded.pubkeys) {
+        json_binary_proxy p{
+                pubkeys.emplace_back(),
+                pending.is_bt() ? json_binary_proxy::fmt::bt : json_binary_proxy::fmt::hex};
+        p["service_node_pubkey"] = sn_pubkey;
+        p["bls381_pubkey"] = bls381_pubkey;
+    }
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::BLS381Activated& activation) {
+    entry["total_nodes"] = activation.total_nodes;
+    entry["all_have_bls381_pubkeys"] = m_core.service_node_list.all_registered_have_bls381_key();
+    pending.response["bls381_activations"].push_back(std::move(entry));
+}
 
 //------------------------------------------------------------------------------------------------------------------------------
 void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
@@ -3401,7 +3541,9 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
           "exits"s,
           "liquidations"s,
           "staking_requirement_updates"s,
-          "purges"s})
+          "purges"s,
+          "bls381_pubkeys_loaded"s,
+          "bls381_activations"s})
         pending.response[k] = json::array();
 
     using conf_info = service_nodes::service_node_list::unconfirmed_l2_tx;
@@ -3409,7 +3551,6 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
                                  const Event& event, const conf_info& info) {
         json base_entry{
                 {"l2_height", event.l2_height},
-                {"chain_id", event.chain_id},
                 {"height", info.height_added},
                 {"confirmations", info.confirmations / (double)info.FULL_SCORE},
                 {"denials", info.denials / (double)info.FULL_SCORE},
@@ -3417,6 +3558,8 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
                  (std::max(info.denials * 2, info.denials + 5 * info.FULL_SCORE) -
                   info.confirmations) /
                          (double)info.FULL_SCORE}};
+        if constexpr (std::derived_from<Event, eth::event::LegacyL2StateChange>)
+            base_entry["chain_id"] = event.chain_id;
         add_event_details(pending, std::move(base_entry), event);
     };
 

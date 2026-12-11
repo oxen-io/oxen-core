@@ -34,6 +34,8 @@ template <>
 inline constexpr bool json_is_binary<eth::bls_public_key> = true;
 template <>
 inline constexpr bool json_is_binary<eth::bls_signature> = true;
+template <>
+inline constexpr bool json_is_binary<eth::bls381_public_key> = true;
 // eth::address gets handled specially: we parse as binary in, but not on the way out, because on
 // the way out we want it always 0x prefixed and checksum formatted.
 // template <>

@@ -18,7 +18,12 @@ struct LogEntry;
 
 namespace eth {
 
-event::StateChangeVariant get_log_event(uint64_t chain_id, const ethyl::LogEntry& log);
+// Parses an L2 log of the rewards contract into the oxend event that it gives rise to, or returns
+// std::monostate if the log is not of an event that oxend tracks.  `hf_version` is the current hard
+// fork, which decides the event type of a staking requirement change.  Throws if the log is of a
+// tracked event but its data is invalid.
+event::StateChangeVariant get_log_event(
+        uint64_t chain_id, const ethyl::LogEntry& log, cryptonote::hf hf_version);
 inline bool is_state_change(const event::StateChangeVariant& v) {
     return v.index() > 0;
 }
