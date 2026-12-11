@@ -5671,6 +5671,7 @@ static std::string serialize_db_blob(
 enum state_version {
     state_version_v0,
     state_version_v1_track_stakes,
+    state_version_v2_bls381_active,
 };
 
 // Serialise the service node state into the archive `ar`. If a serializer is passed in the function
@@ -5679,7 +5680,7 @@ enum state_version {
 template <typename Archive>
 static std::string serialize_snl_directly(Archive& ar, service_node_list::state_t& state) {
     ZoneScoped;
-    uint32_t version = state_version_v1_track_stakes;
+    uint32_t version = state_version_v2_bls381_active;
     field_varint(ar, "version", version);
     field_varint(ar, "height", state.height);
     // NOTE: Serialization code struggles with the SN info stored behind a const
@@ -5693,6 +5694,8 @@ static std::string serialize_snl_directly(Archive& ar, service_node_list::state_
     field(ar, "block_leader", state.block_leader);
     field_varint(ar, "staking_requirement", state.staking_requirement);
     field(ar, "recently_removed_nodes", state.recently_removed_nodes);
+    if (version >= state_version_v2_bls381_active)
+        field(ar, "bls381_active", state.bls381_active);
 
     // NOTE: A deserialized state doesn't get its x25519/BLS lookup maps: only the current state
     // needs them, so they are only built for a state that becomes the current one.
@@ -5703,6 +5706,16 @@ static std::string serialize_snl_directly(Archive& ar, service_node_list::state_
     if constexpr (!Archive::is_deserializer)
         result = ar.str();
     return result;
+}
+
+std::string serialize_state(service_node_list::state_t& state) {
+    serialization::binary_string_archiver ar;
+    return serialize_snl_directly(ar, state);
+}
+
+void deserialize_state(std::string_view data, service_node_list::state_t& state) {
+    serialization::binary_string_unarchiver ar{data};
+    serialize_snl_directly(ar, state);
 }
 
 namespace {
@@ -6685,6 +6698,10 @@ service_node_list::state_t::state_t(service_node_list& snl, state_serialized&& s
         if (info.version < version_t::v8_ethereum_address) {
             // Nothing to do here
             info.version = version_t::v8_ethereum_address;
+        }
+        if (info.version < version_t::v9_bls381_pubkey) {
+            // Nothing to do here: the BLS12-381 key stays null until it is loaded.
+            info.version = version_t::v9_bls381_pubkey;
         }
         // Make sure we handled any future state version upgrades:
         assert(info.version == tools::enum_top<decltype(info.version)>);

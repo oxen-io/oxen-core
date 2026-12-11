@@ -80,6 +80,7 @@ add_executable(unit_tests
   rpc_responder.cpp
   serialization.cpp
   service_nodes.cpp
+  service_nodes_bls381.cpp
   service_nodes_swarm.cpp
   sha256.cpp
   spawn.cpp

@@ -288,6 +288,7 @@ struct service_node_info  // registration information
         v6_reassign_sort_keys,
         v7_decommission_reason,
         v8_ethereum_address,
+        v9_bls381_pubkey,
         _count
     };
 
@@ -385,7 +386,13 @@ struct service_node_info  // registration information
     swarm_id_t swarm_id = 0;
     cryptonote::account_public_address operator_address{};
     eth::address operator_ethereum_address{};
+    // The node's BN254 public key.  Null for a node registered with a BLS12-381 key
+    // (NewServiceNodeV3), which has no BN254 key.
     eth::bls_public_key bls_public_key{};
+    // The node's BLS12-381 public key as the rewards contract holds it, loaded into the contract
+    // for the nodes that registered with a BN254 key, or given in the registration of a node that
+    // registered with a BLS12-381 key.  Null until known.
+    eth::bls381_public_key bls381_public_key{};
     uint64_t last_ip_change_height = 0;  // The height of the last quorum penalty for changing IPs
     version_t version = tools::enum_top<version_t>;
     cryptonote::hf registration_hf_version = cryptonote::hf::none;
@@ -467,6 +474,13 @@ struct service_node_info  // registration information
             field(ar, "bls_public_key", bls_public_key);
             field(ar, "operator_ethereum_address", operator_ethereum_address);
         }
+        if (version >= version_t::v9_bls381_pubkey)
+            field(ar, "bls381_public_key", bls381_public_key);
+
+        // A v8 record lacks only the BLS12-381 key, which is null until set.  Holding the record
+        // in memory at v9 means that a key set later is written when the record is next stored.
+        if (Archive::is_deserializer && version == version_t::v8_ethereum_address)
+            version = version_t::v9_bls381_pubkey;
     }
 };
 
@@ -1196,6 +1210,10 @@ class service_node_list {
         // the default staking requirement applies.
         uint64_t staking_requirement{0};
 
+        // True once a confirmed BLS381Activated event has recorded that the rewards contract has
+        // switched from BN254 to BLS12-381 keys.  It is never cleared.
+        bool bls381_active{false};
+
         service_node_list* sn_list;
 
         explicit state_t(service_node_list* snl) : sn_list{snl} {}
@@ -1676,6 +1694,14 @@ std::vector<crypto::hash> get_pulse_entropy_for_next_block(
 // specified.
 std::vector<crypto::hash> get_pulse_entropy_for_next_block(
         const cryptonote::Blockchain& bc, uint8_t pulse_round = 0);
+
+// Returns the serialized form of a service node list state, as the database stores it (before any
+// compression).
+std::string serialize_state(service_node_list::state_t& state);
+
+// Loads a state from data written by serialize_state, by this or an earlier version of oxend.
+// Throws on invalid data.
+void deserialize_state(std::string_view data, service_node_list::state_t& state);
 
 payout service_node_payout_portions(const crypto::public_key& key, const service_node_info& info);
 
