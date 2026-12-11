@@ -283,10 +283,8 @@ check_submodule(external/bn256)
 check_submodule(external/date)
 if(BUILD_TESTS)
   check_submodule(external/googletest)
-  check_submodule(external/Catch2)
 endif()
 check_submodule(external/uWebSockets uSockets)
-check_submodule(external/pybind11)
 
 # set this to 0 if per-block checkpoint needs to be disabled
 option(PER_BLOCK_CHECKPOINT "Enables per-block checkpointing" ON)

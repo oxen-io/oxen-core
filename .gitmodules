@@ -13,9 +13,6 @@
 [submodule "external/libuv"]
 	path = external/libuv
 	url = https://github.com/libuv/libuv.git
-[submodule "external/Catch2"]
-	path = external/Catch2
-	url = https://github.com/catchorg/Catch2
 [submodule "external/date"]
 	path = external/date
 	url = https://github.com/HowardHinnant/date.git
@@ -25,10 +22,6 @@
 [submodule "external/oxen-mq"]
 	path = external/oxen-mq
 	url = https://github.com/session-foundation/liboxenmq.git
-[submodule "external/pybind11"]
-	path = external/pybind11
-	url = https://github.com/pybind/pybind11
-	branch = stable
 [submodule "external/ethyl"]
 	path = external/ethyl
 	url = https://github.com/session-foundation/ethyl.git
