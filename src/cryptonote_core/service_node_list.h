@@ -1355,6 +1355,27 @@ class service_node_list {
                 cryptonote::hf hf_version,
                 uint64_t block_height,
                 const cryptonote::transaction& tx) const;
+        // The transaction of a pending L2 event and its index in the block that it was mined in.
+        struct mined_l2_tx {
+            cryptonote::transaction tx;
+            size_t tx_index;
+        };
+
+        // Adds a block's votes to the pending L2 events, and applies or drops each event that the
+        // votes finalize, adding their stakes to `result`.  `find_mined_tx` looks up a pending
+        // event's transaction from its hash and the height of the block that it was mined in.  This
+        // is the part of update_from_block that processes the votes, and expects `height` to be
+        // the block's height already.  Throws if the block is invalid, which includes the case of
+        // an activation being confirmed while a registered node has no BLS12-381 key.
+        void process_l2_votes(
+                const cryptonote::block& block,
+                cryptonote::network_type nettype,
+                const service_node_keys* my_keys,
+                const std::function<mined_l2_tx(const crypto::hash& txhash, uint64_t mined_height)>&
+                        find_mined_tx,
+                block_add_result& result,
+                bool& need_swarm_update);
+
         // Processes a newly observed ETH transaction, starting the confirmation process.  This does
         // not validate it; that happens once confirmed by the network.
         void process_new_ethereum_tx(

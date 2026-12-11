@@ -471,3 +471,191 @@ TEST(service_nodes_bls381, rpc_pubkey_fields) {
     EXPECT_EQ(entry["pubkey_bls381"].get<std::string>(), tools::view_guts(recorded));
     EXPECT_EQ(entry["pubkey_bls381_uncompressed"].get<std::string>().size(), 96);
 }
+
+namespace {
+
+// Drives state_t::process_l2_votes, the part of update_from_block that applies the votes of a
+// block to the pending L2 events, without a blockchain database: the transactions of the pending
+// events are kept here instead.
+struct l2_vote_harness {
+    state_t& state;
+    std::map<crypto::hash, state_t::mined_l2_tx> mined;
+
+    // Adds a pending event, mined at `mined_height` as the transaction at `tx_index` of that
+    // block, that needs one more full vote to be accepted.
+    template <typename Event>
+    void add_pending(
+            uint8_t hash_byte, const Event& event, uint64_t mined_height, size_t tx_index) {
+        crypto::hash txhash{};
+        txhash.data()[0] = hash_byte;
+        cryptonote::transaction tx;
+        tx.version = cryptonote::txversion::v4_tx_types;
+        tx.type = Event::txtype;
+        ASSERT_TRUE(cryptonote::add_l2_event_to_tx_extra(tx.extra, event));
+        mined[txhash] = {std::move(tx), tx_index};
+        using unconfirmed = service_nodes::service_node_list::unconfirmed_l2_tx;
+        state.unconfirmed_l2_txes.emplace(
+                txhash, unconfirmed{mined_height, 4 * unconfirmed::FULL_SCORE, 0});
+    }
+
+    // Applies a (non-pulse) block at the state's height that votes for every pending event.
+    service_nodes::block_add_result vote_all_yes() {
+        cryptonote::block block;
+        block.major_version = HF;
+        block.l2_votes.assign(state.unconfirmed_l2_txes.size(), true);
+        service_nodes::block_add_result result;
+        bool need_swarm_update = false;
+        state.process_l2_votes(
+                block,
+                NETTYPE,
+                nullptr,
+                [this](const crypto::hash& txhash, uint64_t) { return mined.at(txhash); },
+                result,
+                need_swarm_update);
+        return result;
+    }
+};
+
+eth::event::BLS381Activated activation_event() {
+    eth::event::BLS381Activated activation{1000};
+    activation.total_nodes = 1;
+    return activation;
+}
+
+auto stake_fields(const service_nodes::eth_stake& s) {
+    return std::make_tuple(
+            s.sn, s.addr, s.amount, s.liquidation, s.block_height, s.tx_index, s.contributor_index);
+}
+
+}  // namespace
+
+TEST(service_nodes_bls381, activation_applied_before_registration_in_same_block) {
+    // As control, the registration on its own is valid and registers the node.
+    {
+        auto state = make_state();
+        test_node existing, registering;
+        add_node(state, existing.pubkey, bls381_pubkey(1));
+        l2_vote_harness harness{state};
+        harness.add_pending(
+                0x10,
+                registering.registration_v2(sequence<eth::bls_public_key>(9)),
+                state.height - 5,
+                1);
+        harness.vote_all_yes();
+        EXPECT_TRUE(find_info(state, registering.pubkey));
+    }
+
+    // When a BN254 registration and the activation are confirmed by the same block, the activation
+    // is applied first, whichever comes first in tx hash order, and the registration, which would
+    // leave a node without a BLS12-381 key, is then ignored.
+    for (auto [reg_hash, act_hash] : {std::pair<uint8_t, uint8_t>{0x10, 0x20}, {0x20, 0x10}}) {
+        SCOPED_TRACE("registration hash {:02x}, activation hash {:02x}"_format(reg_hash, act_hash));
+        auto state = make_state();
+        test_node existing, registering;
+        add_node(state, existing.pubkey, bls381_pubkey(1));
+        l2_vote_harness harness{state};
+        harness.add_pending(
+                reg_hash,
+                registering.registration_v2(sequence<eth::bls_public_key>(9)),
+                state.height - 5,
+                1);
+        harness.add_pending(act_hash, activation_event(), state.height - 5, 2);
+
+        service_nodes::block_add_result result;
+        EXPECT_NO_THROW(result = harness.vote_all_yes());
+        EXPECT_TRUE(state.bls381_active);
+        EXPECT_FALSE(find_info(state, registering.pubkey));
+        EXPECT_TRUE(result.locked_stakes.empty());
+        EXPECT_TRUE(state.unconfirmed_l2_txes.empty());
+    }
+}
+
+TEST(service_nodes_bls381, other_events_unaffected_by_activation_in_same_block) {
+    test_node a, b, c;
+    auto apply = [&](bool with_activation) {
+        auto state = make_state();
+        add_node(state, a.pubkey, bls381_pubkey(1));
+        add_node(state, b.pubkey, bls381_pubkey(2));
+        add_removed_node(state, c.pubkey);
+        l2_vote_harness harness{state};
+
+        eth::event::ServiceNodeExitRequestV2 unlock{1000};
+        unlock.sn_pubkey = a.pubkey;
+        harness.add_pending(0x10, unlock, state.height - 7, 3);
+        eth::event::StakingRequirementUpdatedV2 req{1000};
+        req.staking_requirement = 12'345 * oxen::COIN;
+        harness.add_pending(0x20, req, state.height - 7, 4);
+        if (with_activation)
+            harness.add_pending(0x30, activation_event(), state.height - 6, 8);
+        eth::event::ServiceNodePurgeV2 purge{1000};
+        purge.sn_pubkey = b.pubkey;
+        harness.add_pending(0x40, purge, state.height - 6, 5);
+        eth::event::ServiceNodeExitV2 exit{1000};
+        exit.sn_pubkey = c.pubkey;
+        exit.returned_amount = oxen::SESH_STAKING_REQUIREMENT_TESTNET;
+        harness.add_pending(0x50, exit, state.height - 6, 6);
+        eth::event::BLS381PubkeysLoaded loaded{1000};
+        loaded.pubkeys = {{a.pubkey, bls381_pubkey(7)}};
+        harness.add_pending(0x60, loaded, state.height - 7, 7);
+
+        auto result = harness.vote_all_yes();
+        EXPECT_EQ(state.bls381_active, with_activation);
+        EXPECT_TRUE(state.unconfirmed_l2_txes.empty());
+        return std::make_pair(std::move(state), std::move(result));
+    };
+
+    auto [without, without_result] = apply(false);
+    auto [with, with_result] = apply(true);
+
+    ASSERT_EQ(without.service_nodes_infos.size(), 1);
+    ASSERT_EQ(with.service_nodes_infos.size(), 1);
+    auto* a_without = find_info(without, a.pubkey);
+    auto* a_with = find_info(with, a.pubkey);
+    ASSERT_TRUE(a_without && a_with);
+    EXPECT_TRUE(*a_without == *a_with);
+    EXPECT_EQ(a_with->bls381_public_key, bls381_pubkey(7));
+    EXPECT_NE(a_with->requested_unlock_height, 0);
+    EXPECT_EQ(with.get_staking_requirement(NETTYPE), 12'345 * oxen::COIN);
+    EXPECT_EQ(without.get_staking_requirement(NETTYPE), 12'345 * oxen::COIN);
+    EXPECT_TRUE(with.recently_removed_nodes.empty());
+    EXPECT_TRUE(without.recently_removed_nodes.empty());
+
+    ASSERT_EQ(with_result.purged_stakes.size(), 1);
+    ASSERT_EQ(without_result.purged_stakes.size(), 1);
+    EXPECT_EQ(stake_fields(with_result.purged_stakes[0]), stake_fields(without_result.purged_stakes[0]));
+    EXPECT_EQ(with_result.purged_stakes[0].tx_index, 5);
+    EXPECT_EQ(with_result.purged_stakes[0].block_height, with.height - 6);
+
+    ASSERT_EQ(with_result.exited_stakes.size(), 1);
+    ASSERT_EQ(without_result.exited_stakes.size(), 1);
+    EXPECT_EQ(
+            stake_fields(with_result.exited_stakes[0].stake),
+            stake_fields(without_result.exited_stakes[0].stake));
+    EXPECT_EQ(with_result.exited_stakes[0].payout_height, without_result.exited_stakes[0].payout_height);
+    EXPECT_EQ(with_result.exited_stakes[0].stake.tx_index, 6);
+}
+
+TEST(service_nodes_bls381, block_confirming_activation_with_keyless_node_rejected) {
+    auto state = make_state();
+    test_node keyed, keyless;
+    add_node(state, keyed.pubkey, bls381_pubkey(1));
+    add_node(state, keyless.pubkey);
+    const auto infos_before = state.service_nodes_infos;
+    const auto requirement_before = state.get_staking_requirement(NETTYPE);
+
+    l2_vote_harness harness{state};
+    eth::event::StakingRequirementUpdatedV2 req{1000};
+    req.staking_requirement = 12'345 * oxen::COIN;
+    harness.add_pending(0x10, req, state.height - 5, 1);
+    harness.add_pending(0x20, activation_event(), state.height - 5, 2);
+
+    EXPECT_THROW(harness.vote_all_yes(), std::runtime_error);
+
+    // The activation is applied first, so the block is found invalid before any of its events
+    // has changed the state.  (Only the vote counts of the pending events have changed; the
+    // rejection of the block restores the state from before it.)
+    EXPECT_FALSE(state.bls381_active);
+    EXPECT_EQ(state.get_staking_requirement(NETTYPE), requirement_before);
+    EXPECT_EQ(state.service_nodes_infos, infos_before);
+    EXPECT_EQ(state.unconfirmed_l2_txes.size(), 2);
+}

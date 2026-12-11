@@ -4185,6 +4185,169 @@ static void apply_fixups(
     }
 }
 
+void service_node_list::state_t::process_l2_votes(
+        const cryptonote::block& block,
+        cryptonote::network_type nettype,
+        const service_node_keys* my_keys,
+        const std::function<mined_l2_tx(const crypto::hash& txhash, uint64_t mined_height)>&
+                find_mined_tx,
+        block_add_result& result,
+        bool& need_swarm_update) {
+    const auto hf_version = block.major_version;
+    if (block.l2_votes.size() != unconfirmed_l2_txes.size())
+        throw std::runtime_error{"Block L2 votes {} != pending L2 state change count {}"_format(
+                block.l2_votes.size(), unconfirmed_l2_txes.size())};
+
+    // The pending events that this block's votes finalize, in the order of unconfirmed_l2_txes.
+    struct finalized_event {
+        std::map<crypto::hash, unconfirmed_l2_tx>::iterator unconf_it;
+        uint32_t vote_index;
+        bool accepted;
+        cryptonote::transaction tx;
+        eth::event::StateChangeVariant event;
+        uint16_t tx_index;
+    };
+    std::vector<finalized_event> finalized;
+
+    const uint32_t vote_weight =
+            unconfirmed_l2_tx::FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);
+    auto unconf_it = unconfirmed_l2_txes.begin();
+    for (uint32_t i = 0; i < block.l2_votes.size(); i++, ++unconf_it) {
+        bool vote = block.l2_votes[i];
+        auto& txhash = unconf_it->first;
+        auto& unconf = unconf_it->second;
+        (vote ? unconf.confirmations : unconf.denials) += vote_weight;
+        std::optional<bool> done = unconf.confirmed(height);
+        if (!done)
+            continue;
+
+        log::debug(
+                logcat,
+                "State change tx {} finalized; received {}/{} confirm/deny votes in {} blocks",
+                txhash,
+                unconf.confirmations,
+                unconf.denials,
+                height - unconf.height_added);
+
+        auto mined = find_mined_tx(txhash, unconf.height_added);
+        std::string fail;
+        auto event = eth::extract_event(mined.tx, &fail);
+        if (std::holds_alternative<std::monostate>(event))
+            throw std::runtime_error{
+                    "Internal error: did not find state change tx data in blockchain database: {}"_format(
+                            fail)};
+
+        finalized.push_back(finalized_event{
+                .unconf_it = unconf_it,
+                .vote_index = i,
+                .accepted = *done,
+                .tx = std::move(mined.tx),
+                .event = std::move(event),
+                .tx_index = static_cast<uint16_t>(mined.tx_index)});
+    }
+
+    // A BLS12-381 activation is applied before the other events that this block finalizes.  A
+    // validator only votes for an activation when every registered node already has a BLS12-381
+    // key, so a node without one can only appear in the very block whose votes confirm the
+    // activation, from a BN254 registration confirmed in the same block; applied after the
+    // activation, such a registration is ignored, rather than making the block invalid.  The other
+    // events keep their order.
+    std::stable_partition(finalized.begin(), finalized.end(), [](const finalized_event& f) {
+        return std::holds_alternative<eth::event::BLS381Activated>(f.event);
+    });
+
+    for (auto& [it, vote_index, accepted, tx, event, tx_index] : finalized) {
+        const auto& txhash = it->first;
+        const auto& unconf = it->second;
+
+        // NOTE: Handle event
+        confirm_result conf_result = {};
+        if (accepted) {
+            conf_result = std::visit(
+                    [&](const auto& e) -> confirm_result {
+                        confirm_metadata confirm = {
+                                .nettype = nettype,
+                                .hf_version = hf_version,
+                                .height = unconf.height_added,
+                                .confirmed_height = height,
+                                .vote_index = vote_index,
+                                .tx_index = tx_index,
+                                .my_keys = my_keys,
+                        };
+                        return process_confirmed_event(e, confirm);
+                    },
+                    event);
+        }
+
+        // NOTE: Log confirmation result
+        log::Level log_level = accepted ? log::Level::info : log::Level::warn;
+        EmitTextDescription emit_desc = sn_list && oxen::log::get_level(logcat) <= log_level
+                                              ? EmitTextDescription::Yes
+                                              : EmitTextDescription::No;
+        if (emit_desc == EmitTextDescription::Yes) {
+            std::string desc = std::get<1>(eth_tx_info(hf_version, *sn_list, tx, emit_desc));
+            log::log(
+                    logcat,
+                    log_level,
+                    "Blk {}/{} state change tx {} {}: {}",
+                    unconf.height_added,
+                    tx_index,
+                    txhash,
+                    accepted ? "confirmed by votes"
+                             : "denied by {}"_format(unconf.is_denied() ? "votes" : "expiry"),
+                    desc);
+        }
+
+        // NOTE: Collect stakes metadata
+        // TODO: We only care about successfully confirmed events. This means that we will not
+        // correctly count ETH-related transactions that were mined in to the chain but failed
+        // validation/confirmations.
+        //
+        // This currently leaves a hole in terms of "losing" visiblity of locked/unlocked SESH
+        // through the collected stake metadata here.
+        if (conf_result.success) {
+            std::visit(
+                    [&]<typename Event>(const Event& e) {
+                        if constexpr (
+                                std::is_same_v<Event, eth::event::NewServiceNodeV2> ||
+                                std::is_same_v<Event, eth::event::NewServiceNodeV3>) {
+                            for (size_t it_index = 0; it_index < e.contributors.size();
+                                 it_index++) {
+                                const eth::event::Contributor& c = e.contributors[it_index];
+                                result.locked_stakes.push_back(eth_stake{
+                                        .sn = crypto::ed25519_public_key{e.sn_pubkey},
+                                        .addr = c.address,
+                                        .amount = cryptonote::reward_money::from_coin(c.amount),
+                                        .liquidation = cryptonote::reward_money{},
+                                        .block_height = static_cast<uint32_t>(unconf.height_added),
+                                        .tx_index = static_cast<uint32_t>(tx_index),
+                                        .contributor_index = static_cast<uint32_t>(it_index),
+                                });
+                            }
+                        } else if constexpr (
+                                std::is_same_v<Event, eth::event::ServiceNodePurge> ||
+                                std::is_same_v<Event, eth::event::ServiceNodePurgeV2>) {
+                            result.purged_stakes.insert(
+                                    result.purged_stakes.end(),
+                                    conf_result.exit_stakes.begin(),
+                                    conf_result.exit_stakes.end());
+                        } else if constexpr (
+                                std::is_same_v<Event, eth::event::ServiceNodeExit> ||
+                                std::is_same_v<Event, eth::event::ServiceNodeExitV2>) {
+                            for (const auto& stake : conf_result.exit_stakes)
+                                result.exited_stakes.push_back({stake, conf_result.payout_height});
+                        }
+                    },
+                    event);
+        }
+
+        need_swarm_update += conf_result.need_swarm_update;
+    }
+
+    for (auto& f : finalized)
+        unconfirmed_l2_txes.erase(f.unconf_it);
+}
+
 block_add_result service_node_list::state_t::update_from_block(
         cryptonote::BlockchainDB const& db,
         cryptonote::RewardsDB* rewards_db_ptr,
@@ -4510,148 +4673,25 @@ block_add_result service_node_list::state_t::update_from_block(
         // Basic block validation (long before this) is responsible for ensuring this:
         assert(block.tx_eth_count <= block.tx_hashes.size());
 
-        if (block.l2_votes.size() != unconfirmed_l2_txes.size())
-            throw std::runtime_error{"Block L2 votes {} != pending L2 state change count {}"_format(
-                    block.l2_votes.size(), unconfirmed_l2_txes.size())};
-
-        const uint32_t vote_weight =
-                unconfirmed_l2_tx::FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);
-        auto unconf_it = unconfirmed_l2_txes.begin();
-        for (uint32_t i = 0; i < block.l2_votes.size(); i++) {
-            bool vote = block.l2_votes[i];
-            auto& txhash = unconf_it->first;
-            auto& unconf = unconf_it->second;
-            (vote ? unconf.confirmations : unconf.denials) += vote_weight;
-            std::optional<bool> done = unconf.confirmed(height);
-            if (!done) {
-                ++unconf_it;
-                continue;
-            }
-
-            log::debug(
-                    logcat,
-                    "State change tx {} finalized; received {}/{} confirm/deny votes in {} "
-                    "blocks",
-                    txhash,
-                    unconf.confirmations,
-                    unconf.denials,
-                    height - unconf.height_added);
-
-            const cryptonote::transaction& tx = sn_list->blockchain.db().get_tx(txhash);
-            std::string fail;
-            auto event = eth::extract_event(tx, &fail);
-            if (std::holds_alternative<std::monostate>(event))
-                throw std::runtime_error{
-                        "Internal error: did not find state change tx data in blockchain database: {}"_format(
-                                fail)};
-
-            // NOTE: Grab TX index of the L2 transaction it was originally mined in
-            uint16_t tx_index = 0;
-            cryptonote::block block = db.get_block_from_height(unconf.height_added, nullptr);
-            bool found = false;
-            for (size_t index = 0; index < block.tx_hashes.size(); index++) {
-                if (block.tx_hashes[index] == txhash) {
-                    tx_index = index;
-                    found = true;
-                    break;
-                }
-            }
-
-            if (!found) {
-                throw std::runtime_error(
-                        "TX {} was confirmed from block {} but the TX hash does not exist "
-                        "in the DB, block {} cannot be added due to missing data"_format(
-                                txhash, unconf.height_added, height));
-            }
-
-            // NOTE: Handle event
-            confirm_result conf_result = {};
-            if (*done) {
-                conf_result = std::visit(
-                        [&](const auto& e) -> confirm_result {
-                            confirm_metadata confirm = {
-                                    .nettype = nettype,
-                                    .hf_version = hf_version,
-                                    .height = unconf.height_added,
-                                    .confirmed_height = height,
-                                    .vote_index = i,
-                                    .tx_index = tx_index,
-                                    .my_keys = my_keys,
-                            };
-                            return process_confirmed_event(e, confirm);
-                        },
-                        event);
-            }
-
-            // NOTE: Log confirmation result
-            log::Level log_level = *done ? log::Level::info : log::Level::warn;
-            EmitTextDescription emit_desc = oxen::log::get_level(logcat) <= log_level
-                                                  ? EmitTextDescription::Yes
-                                                  : EmitTextDescription::No;
-            if (emit_desc == EmitTextDescription::Yes) {
-                std::string desc = std::get<1>(eth_tx_info(hf_version, *sn_list, tx, emit_desc));
-                log::log(
-                        logcat,
-                        log_level,
-                        "Blk {}/{} state change tx {} {}: {}",
-                        block.get_height(),
-                        tx_index,
-                        txhash,
-                        *done ? "confirmed by votes"
-                              : "denied by {}"_format(unconf.is_denied() ? "votes" : "expiry"),
-                        desc);
-            }
-
-            // NOTE: Collect stakes metadata
-            // TODO: We only care about successfully confirmed events. This means that we will not
-            // correctly count ETH-related transactions that were mined in to the chain but failed
-            // validation/confirmations.
-            //
-            // This currently leaves a hole in terms of "losing" visiblity of locked/unlocked SESH
-            // through the collected stake metadata here.
-            if (conf_result.success) {
-                std::visit(
-                        [&]<typename Event>(const Event& e) {
-                            if constexpr (
-                                    std::is_same_v<Event, eth::event::NewServiceNodeV2> ||
-                                    std::is_same_v<Event, eth::event::NewServiceNodeV3>) {
-                                for (size_t it_index = 0; it_index < e.contributors.size();
-                                     it_index++) {
-                                    const eth::event::Contributor& it = e.contributors[it_index];
-                                    result.locked_stakes.push_back(eth_stake{
-                                            .sn = crypto::ed25519_public_key{e.sn_pubkey},
-                                            .addr = it.address,
-                                            .amount =
-                                                    cryptonote::reward_money::from_coin(it.amount),
-                                            .liquidation = cryptonote::reward_money{},
-                                            .block_height =
-                                                    static_cast<uint32_t>(block.get_height()),
-                                            .tx_index = static_cast<uint32_t>(tx_index),
-                                            .contributor_index = static_cast<uint32_t>(it_index),
-                                    });
-                                }
-                            } else if constexpr (
-                                    std::is_same_v<Event, eth::event::ServiceNodePurge> ||
-                                    std::is_same_v<Event, eth::event::ServiceNodePurgeV2>) {
-                                result.purged_stakes.insert(
-                                        result.purged_stakes.end(),
-                                        conf_result.exit_stakes.begin(),
-                                        conf_result.exit_stakes.end());
-                            } else if constexpr (
-                                    std::is_same_v<Event, eth::event::ServiceNodeExit> ||
-                                    std::is_same_v<Event, eth::event::ServiceNodeExitV2>) {
-                                for (const auto& stake : conf_result.exit_stakes)
-                                    result.exited_stakes.push_back(
-                                            {stake, conf_result.payout_height});
-                            }
-                        },
-                        event);
-            }
-
-            // NOTE: Post-amble, advance iterator
-            need_swarm_update += conf_result.need_swarm_update;
-            unconf_it = unconfirmed_l2_txes.erase(unconf_it);
-        }
+        process_l2_votes(
+                block,
+                nettype,
+                my_keys,
+                [&](const crypto::hash& txhash, uint64_t mined_height) {
+                    mined_l2_tx mined{sn_list->blockchain.db().get_tx(txhash), 0};
+                    cryptonote::block mined_block = db.get_block_from_height(mined_height, nullptr);
+                    for (size_t index = 0; index < mined_block.tx_hashes.size(); index++)
+                        if (mined_block.tx_hashes[index] == txhash) {
+                            mined.tx_index = index;
+                            return mined;
+                        }
+                    throw std::runtime_error(
+                            "TX {} was confirmed from block {} but the TX hash does not exist "
+                            "in the DB, block {} cannot be added due to missing data"_format(
+                                    txhash, mined_height, height));
+                },
+                result,
+                need_swarm_update);
     }
 
     //
