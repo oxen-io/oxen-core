@@ -11,8 +11,6 @@ submodules:
     - /external/session-sqlite/SQLiteCpp/googletest
     # CI does no iOS builds.
     - ios-cmake
-    # TRACY_ENABLE is off in every build.
-    - /external/tracy
     # We build only uSockets' C sources, without SSL, and uWebSockets' headers without libdeflate.
     - /external/uWebSockets/fuzzing/*
     - /external/uWebSockets/h1spec

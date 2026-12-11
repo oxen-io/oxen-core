@@ -42,7 +42,6 @@
 #include <type_traits>
 
 #include "common/ipv4.h"
-#include "common/tracy_shim.h"
 #include "common/util.h"
 #include "crypto/crypto.h"
 #include "crypto/eth.h"
@@ -415,7 +414,6 @@ struct service_node_info  // registration information
 
     template <class Archive>
     void serialize_object(Archive& ar) {
-        ZoneScoped;
         field_varint(
                 ar, "version", version, [](auto& version) { return version < version_t::_count; });
         field_varint(ar, "registration_height", registration_height);

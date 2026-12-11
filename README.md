@@ -131,14 +131,6 @@ Dependencies need to be built with -fPIC. Static libraries usually aren't, so yo
     HAVE_DOT=YES doxygen Doxyfile
     ```
 
-* **Optional**: to build with profiling support set `-D TRACY_ENABLE=ON` on the
-  CMake configuration line. Then compile the profiler located at
-  `external/tracy/profiler` or use a pre-built binary from their Github (as long as the
-  binary's version is forwards/backwards compatible with the submodule version).
-
-  Run the `oxend` and then launch the profiler and connect to the instance
-  on `127.0.0.1` to get profiler timings live as the application runs.
-
 * **Optional**: build with mocknet support with `-D WITH_MOCKNET` which adds an argument to specify
   the height at which the blockchain will fork whereby quorums thereafter are replaced by a set of
   nodes with pre-defined keys.

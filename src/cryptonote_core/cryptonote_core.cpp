@@ -58,7 +58,6 @@ extern "C" {
 #include "common/sha256sum.h"
 #include "common/string_util.h"
 #include "common/threadpool.h"
-#include "common/tracy_shim.h"
 #include "crypto/crypto.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
@@ -612,7 +611,6 @@ bool core::init(
         const cryptonote::test_options* test_options,
         const GetCheckpointsCallback& get_checkpoints /* = nullptr */,
         const std::atomic<bool>* abort) {
-    ZoneScoped;
     start_time = std::time(nullptr);
 
     if (test_options != NULL)
@@ -1666,7 +1664,6 @@ bool core::handle_parsed_txs(
         std::vector<tx_verification_batch_info>& parsed_txs,
         const tx_pool_options& opts,
         uint64_t* blink_rollback_height) {
-    ZoneScoped;
     // Caller needs to do this around both this *and* parse_incoming_txs
     // auto lock = incoming_tx_lock();
     auto version = blockchain.get_network_version();
@@ -1940,7 +1937,6 @@ std::future<std::pair<blink_result, std::string>> core::handle_blink_tx(
 }
 //-----------------------------------------------------------------------------------------------
 bool core::check_tx_semantic(const transaction& tx, bool keeped_by_block) const {
-    ZoneScoped;
     if (tx.is_transfer()) {
         if (tx.vin.empty()) {
             log::error(
@@ -2394,8 +2390,6 @@ bool core::proof_filter_t::insert(const NOTIFY_BTENCODED_UPTIME_PROOF::request& 
 //-----------------------------------------------------------------------------------------------
 bool core::handle_uptime_proof(
         const NOTIFY_BTENCODED_UPTIME_PROOF::request& req, bool& my_uptime_proof_confirmation) {
-    ZoneScoped;
-
     if (!proof_filter.insert(req)) {
         log::debug(logcat, "Ignoring recently received duplicate proof");
         return false;
@@ -2492,7 +2486,6 @@ block_complete_entry get_block_complete_entry(block& b, tx_memory_pool& pool) {
 }
 //-----------------------------------------------------------------------------------------------
 bool core::handle_block_found(block& b, block_verification_context& bvc) {
-    ZoneScoped;
     bvc = {};
     std::vector<block_complete_entry> blocks;
     miner.pause();
@@ -2606,7 +2599,6 @@ bool core::handle_incoming_block(
         block_verification_context& bvc,
         checkpoint_t* checkpoint,
         bool update_miner_blocktemplate) try {
-    ZoneScoped;
     bvc = {};
 
     // note: we assume block weight is always >= block blob size, so we check incoming
@@ -2857,7 +2849,6 @@ void core::do_uptime_proof_call() {
 }
 //-----------------------------------------------------------------------------------------------
 void core::run_periodic_tasks() {
-    ZoneScoped;
     m_txpool_auto_relayer.do_call([this] { return relay_txpool_transactions(); });
     m_service_node_vote_relayer.do_call([this] { return relay_service_node_votes(); });
     m_check_disk_space_interval.do_call([this] { return check_disk_space(); });
