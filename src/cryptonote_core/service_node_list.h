@@ -1602,7 +1602,7 @@ struct registration_details {
         crypto::signature signature;
         crypto::ed25519_signature ed_signature;
     };
-    std::vector<eth::event::ContributorV2> eth_contributions;
+    std::vector<eth::event::Contributor> eth_contributions;
     eth::bls_public_key bls_pubkey;
 };
 

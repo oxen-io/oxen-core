@@ -847,12 +847,11 @@ void L2Tracker::add_to_mempool(const event::StateChangeVariant& tx_variant) {
 
     std::visit(
             [&tx]<typename T>(const T& arg) {
-                if constexpr (!std::is_same_v<T, std::monostate>) {
+                if constexpr (!std::is_same_v<T, std::monostate>)
                     tx.type = arg.txtype;
-                    add_l2_event_to_tx_extra(tx.extra, arg);
-                }
             },
             tx_variant);
+    add_l2_event_to_tx_extra(tx.extra, tx_variant);
     const size_t tx_weight = get_transaction_weight(tx);
     const crypto::hash tx_hash = get_transaction_hash(tx);
     tx_verification_context tvc = {};

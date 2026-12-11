@@ -17,21 +17,33 @@ using namespace std::literals;
 
 namespace eth::event {
 
+// The base of every L2 event: the height of the L2 block whose logs it came from.
 struct L2StateChange {
-    uint64_t chain_id;
     uint64_t l2_height;
 
     std::strong_ordering operator<=>(const L2StateChange&) const = default;
 
   protected:
-    L2StateChange(uint64_t chain_id, uint64_t l2_height) :
-            chain_id{chain_id}, l2_height{l2_height} {}
+    explicit L2StateChange(uint64_t l2_height) : l2_height{l2_height} {}
+};
+
+// The base of the events from before the rewards contract switched to BLS12-381 keys, whose
+// serialized form includes the L2 chain ID.  These events are in the chain's history, so their
+// serialized form must never change.
+struct LegacyL2StateChange : L2StateChange {
+    uint64_t chain_id;
+
+    std::strong_ordering operator<=>(const LegacyL2StateChange&) const = default;
+
+  protected:
+    LegacyL2StateChange(uint64_t chain_id, uint64_t l2_height) :
+            L2StateChange{l2_height}, chain_id{chain_id} {}
 
     // Serializes the fields that begin the original exit request, exit, staking requirement and
-    // purge events: a version value, the L2 chain ID and the L2 height.  The version has always been
-    // written as 0 and nothing reads it, and the chain ID is the same in every event of a network.
-    // Both are still written, and the version is skipped when reading, so that the serialized form
-    // of those events does not change.  A new event must not use this.
+    // purge events: a version value, the L2 chain ID and the L2 height.  The version has always
+    // been written as 0 and nothing reads it, and the chain ID is the same in every event of a
+    // network. Both are still written, and the version is skipped when reading, so that the
+    // serialized form of those events does not change.  A new event must not use this.
     template <class Archive>
     void serialize_legacy_base_fields(Archive& ar) {
         uint8_t version = 0;
@@ -41,25 +53,20 @@ struct L2StateChange {
     }
 };
 
-struct ContributorV2 {
-    enum class Version {
-        version_invalid,
-        version_0,
-        _count,
-    };
-
+// A contributor to a registered service node: the address that staked, the address that rewards
+// are paid to, and the amount staked.
+struct Contributor {
     eth::address address;
     eth::address beneficiary;
     uint64_t amount;
 
-    auto operator<=>(const ContributorV2& o) const = default;
+    auto operator<=>(const Contributor& o) const = default;
 
+  protected:
+    // Serializes the fields of a contributor.  The beneficiary is only written when it differs from
+    // the address.
     template <class Archive>
-    void serialize_object(Archive& ar) {
-        auto version = tools::enum_top<Version>;
-        field_varint(ar, "version", version, [](auto v) {
-            return v > Version::version_invalid && v < Version::_count;
-        });
+    void serialize_fields(Archive& ar) {
         field(ar, "address", address);
 
         std::optional<eth::address> serialized_beneficiary;
@@ -73,7 +80,27 @@ struct ContributorV2 {
     }
 };
 
-struct NewServiceNodeV2 : L2StateChange {
+// A contributor as serialized in a NewServiceNodeV2 event, which begins with a version value.
+struct ContributorV2 : Contributor {
+    enum class Version {
+        version_invalid,
+        version_0,
+        _count,
+    };
+
+    auto operator<=>(const ContributorV2& o) const = default;
+
+    template <class Archive>
+    void serialize_object(Archive& ar) {
+        auto version = tools::enum_top<Version>;
+        field_varint(ar, "version", version, [](auto v) {
+            return v > Version::version_invalid && v < Version::_count;
+        });
+        serialize_fields(ar);
+    }
+};
+
+struct NewServiceNodeV2 : LegacyL2StateChange {
     enum class Version { invalid = -1, v0, _count };
     Version version = Version::v0;
     crypto::public_key sn_pubkey = crypto::null<crypto::public_key>;
@@ -83,7 +110,7 @@ struct NewServiceNodeV2 : L2StateChange {
     std::vector<ContributorV2> contributors;
 
     explicit NewServiceNodeV2(uint64_t chain_id = 0, uint64_t l2_height = 0) :
-            L2StateChange{chain_id, l2_height} {}
+            LegacyL2StateChange{chain_id, l2_height} {}
 
     std::string to_string() const {
         return "{} [sn_pubkey={}, bls_pubkey={}]"_format(description, sn_pubkey, bls_pubkey);
@@ -107,11 +134,11 @@ struct NewServiceNodeV2 : L2StateChange {
     static constexpr std::string_view description = "new SNv2"sv;
 };
 
-struct ServiceNodeExitRequest : L2StateChange {
+struct ServiceNodeExitRequest : LegacyL2StateChange {
     bls_public_key bls_pubkey = crypto::null<bls_public_key>;
 
     explicit ServiceNodeExitRequest(uint64_t chain_id = 0, uint64_t l2_height = 0) :
-            L2StateChange{chain_id, l2_height} {}
+            LegacyL2StateChange{chain_id, l2_height} {}
 
     std::string to_string() const { return "{} [bls_pubkey={}]"_format(description, bls_pubkey); }
 
@@ -129,12 +156,12 @@ struct ServiceNodeExitRequest : L2StateChange {
     static constexpr std::string_view description = "SN exit request"sv;
 };
 
-struct ServiceNodeExit : L2StateChange {
+struct ServiceNodeExit : LegacyL2StateChange {
     bls_public_key bls_pubkey = crypto::null<bls_public_key>;
     uint64_t returned_amount = 0;
 
     explicit ServiceNodeExit(uint64_t chain_id = 0, uint64_t l2_height = 0) :
-            L2StateChange{chain_id, l2_height} {}
+            LegacyL2StateChange{chain_id, l2_height} {}
 
     std::string to_string() const {
         return "{} [bls_pubkey={}, returned={}]"_format(description, bls_pubkey, returned_amount);
@@ -153,11 +180,11 @@ struct ServiceNodeExit : L2StateChange {
     static constexpr std::string_view description = "SN exit"sv;
 };
 
-struct StakingRequirementUpdated : L2StateChange {
+struct StakingRequirementUpdated : LegacyL2StateChange {
     uint64_t staking_requirement = 0;
 
     explicit StakingRequirementUpdated(uint64_t chain_id = 0, uint64_t l2_height = 0) :
-            L2StateChange{chain_id, l2_height} {}
+            LegacyL2StateChange{chain_id, l2_height} {}
 
     std::string to_string() const { return "{} [{}]"_format(description, staking_requirement); }
 
@@ -182,11 +209,11 @@ struct StakingRequirementUpdated : L2StateChange {
 // Note that this is an exceptional case to deal with a major L2 disruption or contract state
 // problem: in normal operation it should never be hit.
 //
-struct ServiceNodePurge : L2StateChange {
+struct ServiceNodePurge : LegacyL2StateChange {
     bls_public_key bls_pubkey = crypto::null<bls_public_key>;
 
     explicit ServiceNodePurge(uint64_t chain_id = 0, uint64_t l2_height = 0) :
-            L2StateChange{chain_id, l2_height} {}
+            LegacyL2StateChange{chain_id, l2_height} {}
 
     std::string to_string() const { return "{} [{}]"_format(description, bls_pubkey); }
 

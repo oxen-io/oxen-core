@@ -770,7 +770,7 @@ static std::string log_registration_details(
             reg.eth_contributions.size());
 
     for (size_t index = 0; index < reg.eth_contributions.size(); index++) {
-        const eth::event::ContributorV2& contrib = reg.eth_contributions[index];
+        const eth::event::Contributor& contrib = reg.eth_contributions[index];
         fmt::format_to(
                 std::back_inserter(buffer),
                 "  - {:02} [{}, {}, {}]\n",
@@ -791,7 +791,8 @@ static registration_details eth_reg_v2_details(
     registration_details reg{};
     reg.service_node_pubkey = registration.sn_pubkey;
     reg.bls_pubkey = registration.bls_pubkey;
-    reg.eth_contributions = registration.contributors;
+    reg.eth_contributions.assign(
+            registration.contributors.begin(), registration.contributors.end());
     reg.hf = static_cast<uint64_t>(hf_version);
     reg.uses_portions = false;
     reg.fee = registration.fee;
@@ -856,7 +857,7 @@ void validate_registration(
                 reg.eth_contributions.begin(),
                 reg.eth_contributions.end(),
                 std::back_inserter(extracted_amounts),
-                [](const eth::event::ContributorV2& item) { return item.amount; });
+                [](const eth::event::Contributor& item) { return item.amount; });
     } else {
         if (reg.reserved.empty())
             throw invalid_registration{"No operator contribution given"};
@@ -4409,7 +4410,7 @@ block_add_result service_node_list::state_t::update_from_block(
             if (conf_result.success) {
                 if (auto* ptr = std::get_if<eth::event::NewServiceNodeV2>(&event)) {
                     for (size_t it_index = 0; it_index < ptr->contributors.size(); it_index++) {
-                        const eth::event::ContributorV2& it = ptr->contributors[it_index];
+                        const eth::event::Contributor& it = ptr->contributors[it_index];
                         eth_stake stake = {
                                 .sn = crypto::ed25519_public_key{ptr->sn_pubkey},
                                 .addr = it.address,
