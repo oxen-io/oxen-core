@@ -2044,8 +2044,15 @@ struct GET_SERVICE_PRIVKEYS : NO_ARGS {
 ///     the `service_node_pubkey`.
 ///   - `pubkey_x25519` -- The service node's x25519 public key for auxiliary services (mainly
 ///     used for `quorumnet_port` and the `storage_lmq_port` OxenMQ encrypted connections).
-///   - `pubkey_bls381` -- The service node's BLS12-381 public key, as received in its last uptime
-///     proof.  Omitted if we have no uptime proof yet, or if the last one did not include it.
+///   - `pubkey_bls381` -- The service node's BLS12-381 public key: the key that the rewards
+///     contract has for the node, once oxend has recorded it (from the contract's loading of the
+///     keys of existing nodes, or from the registration of a new node), and otherwise the key from
+///     its last uptime proof.  Omitted if the node has neither.
+///   - `pubkey_bls381_uncompressed` -- The same key as its 96-byte X || Y coordinates, the form in
+///     which the rewards contract holds it.
+///   - `pubkey_bls381_proofonly` -- Set to `true` when `pubkey_bls381` is the key from the node's
+///     last uptime proof because no key from the rewards contract has been recorded for it.
+///     Omitted otherwise.
 ///   - `last_uptime_proof` -- The last time we received an uptime proof for this service node from
 ///     the network, in unix epoch time.  0 if we have never received one.
 ///   - `storage_server_reachable` -- True if this storage server is currently passing tests for the

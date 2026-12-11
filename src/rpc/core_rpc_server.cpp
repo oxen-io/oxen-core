@@ -44,6 +44,7 @@
 #include <variant>
 
 #include "blockchain_db/sqlite/rewards_db.h"
+#include "bls/bls381.h"
 #include "bls/bls_aggregator.h"
 #include "bls/bls_crypto.h"
 #include "common/command_line.h"
@@ -2924,6 +2925,29 @@ static void set_if_requested(
         set_if_requested(reqed, dict, std::forward<More>(more)...);
 }
 
+void set_bls381_pubkey_fields(
+        nlohmann::json& entry,
+        json_binary_proxy::fmt format,
+        const std::unordered_set<std::string>& reqed,
+        const eth::bls381_public_key& recorded_pubkey,
+        const eth::bls381_public_key& proof_pubkey) {
+    const auto& pubkey = recorded_pubkey ? recorded_pubkey : proof_pubkey;
+    if (!pubkey)
+        return;
+    json_binary_proxy binary{entry, format};
+    set_if_requested(reqed, binary, "pubkey_bls381", pubkey);
+    if (requested(reqed, "pubkey_bls381_uncompressed")) {
+        // A recorded key is always valid, and so is a proof's (whose signature was verified with
+        // it), but an RPC request must not fail if that is ever not so.
+        try {
+            binary["pubkey_bls381_uncompressed"] = eth::bls381::uncompress(pubkey);
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    if (!recorded_pubkey)
+        set_if_requested(reqed, entry, "pubkey_bls381_proofonly", true);
+}
+
 //------------------------------------------------------------------------------------------------------------------------------
 void core_rpc_server::fill_sn_response_entry(
         json& entry,
@@ -3048,6 +3072,9 @@ void core_rpc_server::fill_sn_response_entry(
             binary["pubkey_x25519"] = service_nodes::snpk_to_xpk(sn_pubkey);
     }
 
+    // The BLS12-381 key of the node's latest proof (or, for this node, its own key).
+    eth::bls381_public_key proof_bls381{};
+
     // FIXME: accessing proofs one-by-one like this is kind of gross.
     m_core.service_node_list.access_proof(sn_pubkey, [&](const auto& proof) {
         if (m_core.service_node() && m_core.get_service_keys().pub == sn_pubkey) {
@@ -3085,8 +3112,7 @@ void core_rpc_server::fill_sn_response_entry(
                     "pubkey_x25519",
                     m_core.get_service_keys().pub_x25519);
             set_if_requested(reqed, binary, "pubkey_bls", m_core.get_service_keys().pub_bls);
-            if (const auto& pk = m_core.get_service_keys().pub_bls381)
-                set_if_requested(reqed, binary, "pubkey_bls381", pk);
+            proof_bls381 = m_core.get_service_keys().pub_bls381;
         } else {
             if (proof.proof->public_ip != oxen::quic::ipv4{} || oxen10_compat_fields)
                 set_if_requested(
@@ -3124,8 +3150,7 @@ void core_rpc_server::fill_sn_response_entry(
             } else if (proof.proof->pubkey_bls) {
                 set_if_requested(reqed, binary, "pubkey_bls", proof.proof->pubkey_bls);
             }
-            if (proof.proof->pubkey_bls381)
-                set_if_requested(reqed, binary, "pubkey_bls381", proof.proof->pubkey_bls381);
+            proof_bls381 = proof.proof->pubkey_bls381;
         }
 
         auto system_now = std::chrono::system_clock::now();
@@ -3193,6 +3218,8 @@ void core_rpc_server::fill_sn_response_entry(
             entry["timesync_tests"] = json::array({proof.timesync_status.size() - fails, fails});
         }
     });
+
+    set_bls381_pubkey_fields(entry, binary_format, reqed, info.bls381_public_key, proof_bls381);
 
     if (requested(reqed, "contributors")) {
         bool want_locked_c = requested(reqed, "locked_contributions");

@@ -12,6 +12,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_core/bls381_registration.h"
 #include "cryptonote_core/service_node_list.h"
+#include "rpc/core_rpc_server.h"
 
 using namespace std::literals;
 
@@ -427,4 +428,46 @@ TEST(service_nodes_bls381, activation) {
     activation.l2_height = 2000;
     EXPECT_TRUE(state.process_confirmed_event(activation, confirm_at(state)).success);
     EXPECT_TRUE(state.bls381_active);
+}
+
+TEST(service_nodes_bls381, rpc_pubkey_fields) {
+    using cryptonote::rpc::set_bls381_pubkey_fields;
+    using fmt = tools::json_binary_proxy::fmt;
+    const auto recorded = bls381_pubkey(1), from_proof = bls381_pubkey(2);
+    auto hex = [](const auto& v) { return oxenc::to_hex(v.begin(), v.end()); };
+
+    // The recorded key wins over the proof's, and is not marked as from a proof.
+    nlohmann::json entry = nlohmann::json::object();
+    set_bls381_pubkey_fields(entry, fmt::hex, {}, recorded, from_proof);
+    EXPECT_EQ(entry["pubkey_bls381"], hex(recorded));
+    EXPECT_EQ(entry["pubkey_bls381_uncompressed"], hex(eth::bls381::uncompress(recorded)));
+    EXPECT_FALSE(entry.contains("pubkey_bls381_proofonly"));
+
+    entry = nlohmann::json::object();
+    set_bls381_pubkey_fields(entry, fmt::hex, {}, recorded, {});
+    EXPECT_EQ(entry["pubkey_bls381"], hex(recorded));
+    EXPECT_FALSE(entry.contains("pubkey_bls381_proofonly"));
+
+    // Without a recorded key, the proof's is shown and marked.
+    entry = nlohmann::json::object();
+    set_bls381_pubkey_fields(entry, fmt::hex, {}, {}, from_proof);
+    EXPECT_EQ(entry["pubkey_bls381"], hex(from_proof));
+    EXPECT_EQ(entry["pubkey_bls381_uncompressed"], hex(eth::bls381::uncompress(from_proof)));
+    EXPECT_EQ(entry["pubkey_bls381_proofonly"], true);
+
+    // With neither, none of the fields is set.
+    entry = nlohmann::json::object();
+    set_bls381_pubkey_fields(entry, fmt::hex, {}, {}, {});
+    EXPECT_TRUE(entry.empty());
+
+    // Only the requested fields are set.
+    entry = nlohmann::json::object();
+    set_bls381_pubkey_fields(entry, fmt::hex, {"pubkey_bls381_proofonly"}, {}, from_proof);
+    EXPECT_EQ(entry, (nlohmann::json{{"pubkey_bls381_proofonly", true}}));
+
+    // A bt-encoded response carries the keys as bytes.
+    entry = nlohmann::json::object();
+    set_bls381_pubkey_fields(entry, fmt::bt, {}, recorded, {});
+    EXPECT_EQ(entry["pubkey_bls381"].get<std::string>(), tools::view_guts(recorded));
+    EXPECT_EQ(entry["pubkey_bls381_uncompressed"].get<std::string>().size(), 96);
 }

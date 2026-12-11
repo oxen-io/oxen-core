@@ -125,6 +125,19 @@ namespace detail {
  * reference, and defers sending a reply; a caller can thus stash the shared_ptr until a reply is
  * ready at a later point, without blocking the RPC server.
  */
+// Sets the BLS12-381 pubkey fields of a service node's entry in get_service_nodes (and the other
+// requests that return such entries), as `requested` selects them: `pubkey_bls381` to the node's
+// key, `pubkey_bls381_uncompressed` to the same key as X || Y, and `pubkey_bls381_proofonly` to
+// true if that key is from the node's latest proof because it has no recorded key.  The key is
+// `recorded_pubkey`, the key from the rewards contract, if the node has one, and otherwise
+// `proof_pubkey`, the key from its latest proof; with neither, no fields are set.
+void set_bls381_pubkey_fields(
+        nlohmann::json& entry,
+        tools::json_binary_proxy::fmt format,
+        const std::unordered_set<std::string>& requested,
+        const eth::bls381_public_key& recorded_pubkey,
+        const eth::bls381_public_key& proof_pubkey);
+
 class core_rpc_server {
   public:
     core_rpc_server(core& cr, nodetool::node_server& p2p);
