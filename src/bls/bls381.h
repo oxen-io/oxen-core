@@ -73,6 +73,15 @@ struct pubkey_coordinates : crypto::bytes<2 * FIELD_ELEMENT_SIZE, true> {};
 /// the public key is not a valid encoding of a point in G1 other than the point at infinity.
 pubkey_coordinates uncompress(const bls381_public_key& pubkey);
 
+/// Returns the compressed public key of the point whose affine coordinates are given as X || Y,
+/// each a big-endian integer of FIELD_ELEMENT_SIZE bytes; this is the inverse of `uncompress`, for
+/// a public key that arrives in the form in which the rewards contract holds it.  Throws
+/// std::invalid_argument unless the coordinates are a point in G1 other than the point at infinity:
+/// a coordinate that is not less than the field modulus, a point that is not on the curve, a point
+/// that is not in the prime-order subgroup and the point at infinity (whichever way it is encoded)
+/// are all rejected.
+bls381_public_key compress(const pubkey_coordinates& coordinates);
+
 /// Holds the affine coordinates of a signature's G2 point, as produced by `uncompress`.
 struct signature_coordinates : crypto::bytes<4 * FIELD_ELEMENT_SIZE, true> {};
 

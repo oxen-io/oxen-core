@@ -347,6 +347,69 @@ TEST(BLS381, uncompress) {
             "Invalid BLS12-381 public key: point not on curve");
 }
 
+TEST(BLS381, compress) {
+    auto coordinates = [](std::string_view hex) {
+        return tools::make_from_hex_guts<eth::bls381::pubkey_coordinates>(hex);
+    };
+    auto compress_error = [&](std::string_view hex) {
+        return invalid_argument_message([&] { eth::bls381::compress(coordinates(hex)); });
+    };
+
+    for (auto pk : {PK_A, PK_B, PK_C})
+        EXPECT_EQ(eth::bls381::compress(eth::bls381::uncompress(pubkey(pk))), pubkey(pk)) << pk;
+
+    // The coordinates of the G1 generator, as published in the definition of BLS12-381.
+    constexpr auto G1_X =
+            "17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac58"
+            "6c55e83ff97a1aeffb3af00adb22c6bb"sv;
+    constexpr auto G1_Y =
+            "08b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3ed"
+            "d03cc744a2888ae40caa232946c5e7e1"sv;
+    EXPECT_EQ(
+            eth::bls381::compress(coordinates(std::string{G1_X} + std::string{G1_Y})),
+            pubkey("97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac58"
+                   "6c55e83ff97a1aeffb3af00adb22c6bb"sv));
+
+    // The generator's Y changed in its last byte is not on the curve.
+    EXPECT_EQ(
+            compress_error(
+                    std::string{G1_X} + std::string{G1_Y.substr(0, G1_Y.size() - 2)} + "e2"),
+            "Invalid BLS12-381 public key: point not on curve");
+
+    // This is the point of NOT_IN_G1, which is on the curve but outside the prime-order subgroup;
+    // its Y was computed with independent Python code as the square root of X^3 + 4 (mod p) with
+    // the sign that the compressed encoding's flag bits select.
+    EXPECT_EQ(
+            compress_error(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    "0123456789abcdef0123456789abcdef"
+                    "00c15a1b5e4d33d69d5b38f528b4f0c9fe5ee2538426c867ec915689611d5da8"
+                    "335c4d106f0644d05c266e1dd74b3e61"sv),
+            "Invalid BLS12-381 public key: point not in G1");
+
+    // The contract writes the point at infinity as all zeros; the standard uncompressed
+    // serialization of it sets the infinity flag bit instead, which coordinates never have.
+    EXPECT_EQ(
+            compress_error(std::string(4 * eth::bls381::FIELD_ELEMENT_SIZE, '0')),
+            "Invalid BLS12-381 public key: point at infinity");
+    EXPECT_EQ(
+            compress_error("40" + std::string(4 * eth::bls381::FIELD_ELEMENT_SIZE - 2, '0')),
+            "Invalid BLS12-381 public key: bad encoding");
+
+    // X equal to the field modulus p is not a field element.
+    EXPECT_EQ(
+            compress_error(
+                    "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f624"
+                    "1eabfffeb153ffffb9feffffffffaaab" +
+                    std::string{G1_Y}),
+            "Invalid BLS12-381 public key: bad encoding");
+
+    // A compressed public key's flag bits in the first byte of X are not accepted either.
+    EXPECT_EQ(
+            compress_error(std::string{"9"} + std::string{G1_X.substr(1)} + std::string{G1_Y}),
+            "Invalid BLS12-381 public key: bad encoding");
+}
+
 TEST(BLS381, uncompress_signature) {
     // The hash_to_G2 vectors are those of RFC 9380 for the suite BLS12381G2_XMD:SHA-256_SSWU_RO_,
     // so unlike the other vectors they use the RFC's test tag rather than Ethereum's.  They give

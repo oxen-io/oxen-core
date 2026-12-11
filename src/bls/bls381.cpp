@@ -4,6 +4,7 @@
 #include <sodium/crypto_generichash_blake2b.h>
 #include <sodium/crypto_sign_ed25519.h>
 
+#include <algorithm>
 #include <stdexcept>
 
 #include "common/format.h"
@@ -153,6 +154,28 @@ pubkey_coordinates uncompress(const bls381_public_key& pubkey) {
     pubkey_coordinates result;
     blst_bendian_from_fp(result.data(), &affine.x);
     blst_bendian_from_fp(result.data() + FIELD_ELEMENT_SIZE, &affine.y);
+    return result;
+}
+
+bls381_public_key compress(const pubkey_coordinates& coordinates) {
+    // blst_p1_deserialize reads the top three bits of the first byte as the compression, infinity
+    // and sign flags of the standard serialization.  Coordinates have no flags, and a coordinate
+    // with any of those bits set is at least 2^381, which is more than the field modulus, so such
+    // input is rejected here rather than being decoded as a flagged encoding.
+    if (coordinates[0] & 0xe0)
+        throw std::invalid_argument{"Invalid BLS12-381 public key: bad encoding"};
+    // The contract writes the point at infinity as all zeros, which blst would only report as a
+    // point not on the curve.
+    if (std::all_of(coordinates.begin(), coordinates.end(), [](uint8_t b) { return b == 0; }))
+        throw std::invalid_argument{"Invalid BLS12-381 public key: point at infinity"};
+    blst_p1_affine affine;
+    if (auto err = blst_p1_deserialize(&affine, coordinates.data()); err != BLST_SUCCESS)
+        throw std::invalid_argument{
+                "Invalid BLS12-381 public key: {}"_format(describe_decode_error(err))};
+    if (!blst_p1_affine_in_g1(&affine))
+        throw std::invalid_argument{"Invalid BLS12-381 public key: point not in G1"};
+    bls381_public_key result;
+    blst_p1_affine_compress(result.data(), &affine);
     return result;
 }
 
