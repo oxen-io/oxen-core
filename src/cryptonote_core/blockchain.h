@@ -1209,12 +1209,23 @@ class Blockchain {
     bool is_node_removable(const eth::bls_public_key& bls_pubkey, bool liquidatable = false) const;
 
     /**
+     * @brief The same as the above, for the node with the given (Ed25519) service node pubkey, as
+     * the BLS12-381 removal signatures name it.  A node's presence in the contract (case 2) is
+     * looked up by the same pubkey, which is only possible once the L2 tracker has the contract's
+     * Ed25519 node list (from `allServiceNodeIDsV2()`).
+     */
+    bool is_node_removable(const crypto::public_key& sn_pubkey, bool liquidatable = false) const;
+
+    /**
      * @brief Returns true if the node is liquidatable -- that is, removable (see
      * `is_node_removable`) but not in the recently removed node removable-but-not-liquidating
      * waiting period.  (Liquidatable is always a subset of removable).
      */
     bool is_node_liquidatable(const eth::bls_public_key& bls_pubkey) const {
         return is_node_removable(bls_pubkey, true);
+    }
+    bool is_node_liquidatable(const crypto::public_key& sn_pubkey) const {
+        return is_node_removable(sn_pubkey, true);
     }
 
     /**
@@ -1235,6 +1246,12 @@ class Blockchain {
      */
     std::unordered_map<eth::bls_public_key, bool> get_removable_nodes() const;
 
+  private:
+    // The implementation of is_node_removable, for a node named by its BN254 key or by its pubkey.
+    template <typename Key>
+    bool is_removable(const Key& key, bool liquidatable) const;
+
+  public:
     tx_memory_pool& tx_pool;
 
     // Brings the SN list (with the rewards) and ONS up to the top of the chain by replaying the

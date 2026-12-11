@@ -1027,6 +1027,13 @@ std::optional<bool> L2Tracker::is_in_contract(const eth::bls_public_key& pubkey)
     return purge_state.in_contract.count(pubkey);
 }
 
+std::optional<bool> L2Tracker::is_in_contract(const crypto::public_key& sn_pubkey) const {
+    std::shared_lock lock{mutex};
+    if (!purge_state.in_contract_ed25519 || purge_state.in_contract_ed25519->empty())
+        return std::nullopt;
+    return purge_state.in_contract_ed25519->count(sn_pubkey);
+}
+
 std::unordered_set<eth::bls_public_key> L2Tracker::all_contract_pubkeys() const {
     std::shared_lock lock{mutex};
     return purge_state.in_contract;

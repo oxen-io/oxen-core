@@ -68,6 +68,7 @@ add_executable(unit_tests
   multiexp.cpp
   multisig.cpp
   net.cpp
+  node_removal.cpp
   node_server.cpp
   notify.cpp
   output_distribution.cpp
