@@ -16,6 +16,20 @@ void transaction_prefix::set_null() {
     type = txtype::standard;
 }
 
+uint64_t transaction_prefix::get_unlock_time(size_t out_index) const {
+    if (version >= txversion::v3_per_output_unlock_times) {
+        if (out_index >= output_unlock_times.size()) {
+            log::error(
+                    globallogcat,
+                    "Tried to get unlock time of a v3 transaction with missing output unlock "
+                    "time");
+            return unlock_time;
+        }
+        return output_unlock_times[out_index];
+    }
+    return unlock_time;
+}
+
 std::vector<crypto::public_key> transaction_prefix::get_public_keys() const {
     std::vector<cryptonote::tx_extra_field> fields;
 

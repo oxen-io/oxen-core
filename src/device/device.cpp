@@ -31,9 +31,6 @@
 
 #include "device_default.hpp"
 #include "logging/oxen_logger.h"
-#ifdef WITH_DEVICE_LEDGER
-#include "device_ledger.hpp"
-#endif
 
 namespace hw {
 
@@ -58,9 +55,6 @@ static void clear_device_registry() {
 
 device_registry::device_registry() {
     hw::core::register_all(registry);
-#ifdef WITH_DEVICE_LEDGER
-    hw::ledger::register_all(registry);
-#endif
     atexit(clear_device_registry);
 }
 

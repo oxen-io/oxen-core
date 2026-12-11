@@ -17,10 +17,6 @@ Build-Depends:
     libevent-dev,
     libsodium-dev,
     libreadline-dev,
-    libhidapi-dev,
-    libusb-1.0-0-dev,
-    libprotobuf-dev,
-    protobuf-compiler,
     pkg-config,
     libsystemd-dev,
     libsqlite3-dev,
@@ -99,7 +95,7 @@ Multi-Arch: same
 Section: libdevel
 Depends: liboxen-wallet-snapshot@LIBOXEN_VERSION@ (= ${binary:Version}), liboxen-snapshot@LIBOXEN_VERSION@ (= ${binary:Version}),
  libboost-dev (>= 1.58), libboost-thread-dev, libboost-serialization-dev, libboost-program-options-dev,
- libsodium-dev, libreadline-dev, libhidapi-dev, liboxenmq-dev (>= 1.2.13-2~), liboxenc-dev (>= 1.1.0-3~),
+ libsodium-dev, libreadline-dev, liboxenmq-dev (>= 1.2.13-2~), liboxenc-dev (>= 1.1.0-3~),
  libsqlite3-dev, libcurl4-dev, ${misc:Depends}
 Description: Oxen development files
  This contains the headers needed to compile code that uses the oxen libraries.
