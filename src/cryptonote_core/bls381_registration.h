@@ -63,8 +63,10 @@ using ed25519_v2_message = std::array<
 
 /// Returns the message that a service node's Ed25519 key signs to show that the BLS12-381 key in
 /// its registration is its own: the 32-byte Ed25519 public key followed by the BLS12-381 public
-/// key as X || Y, as returned by eth::bls381::uncompress.  This signature is in addition to the
-/// Ed25519 signature of the BN254 key in the same registration.
+/// key as X || Y, as returned by eth::bls381::uncompress.  While the rewards contract uses BN254
+/// keys, a registration also carries a BN254 key, with a separate Ed25519 signature of that key;
+/// once the contract has switched to BLS12-381, a registration has only the BLS12-381 key and
+/// this signature.
 ed25519_v2_message make_ed25519_v2_message(
         const crypto::ed25519_public_key& sn_pubkey, const eth::bls381::pubkey_coordinates& pubkey);
 
