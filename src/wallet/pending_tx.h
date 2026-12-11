@@ -30,7 +30,7 @@
 #pragma once
 #include <cryptonote_core/cryptonote_tx_utils.h>
 
-#include "multisig_sig.h"
+#include "legacy_multisig.h"
 #include "tx_construction_data.h"
 
 namespace wallet {
@@ -48,7 +48,6 @@ struct pending_tx {
     crypto::secret_key tx_key{};
     std::vector<crypto::secret_key> additional_tx_keys;
     std::vector<cryptonote::tx_destination_entry> dests;
-    std::vector<multisig_sig> multisig_sigs;
 
     wallet::tx_construction_data construction_data;
 };
@@ -66,7 +65,6 @@ void serialize_object(Archive& ar, pending_tx& x) {
     field(ar, "additional_tx_keys", x.additional_tx_keys);
     field(ar, "dests", x.dests);
     field(ar, "construction_data", x.construction_data);
-    field(ar, "multisig_sigs", x.multisig_sigs);
 };
 
 }  // namespace wallet
@@ -103,7 +101,9 @@ void serialize(Archive& a, wallet::pending_tx& x, const unsigned int ver) {
     a & x.selected_transfers;
     if (ver < 3)
         return;
-    a & x.multisig_sigs;
+    // Multisig wallets, which are no longer supported, kept signatures here.
+    std::vector<wallet::legacy::multisig_sig> unused_multisig_sigs;
+    a & unused_multisig_sigs;
 }
 
 }  // namespace boost::serialization

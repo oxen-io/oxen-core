@@ -44,7 +44,6 @@
 #include "cryptonote_basic/miner.h"
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_config.h"
-#include "multisig/multisig.h"
 #include "ringct/rctSigs.h"
 
 using namespace crypto;
@@ -739,7 +738,6 @@ bool construct_tx_with_tx_key(
         const crypto::secret_key& tx_key,
         const std::vector<crypto::secret_key>& additional_tx_keys,
         const rct::RCTConfig& rct_config,
-        rct::multisig_out* msout,
         bool shuffle_outs,
         oxen_construct_tx_params const& tx_params) {
     hw::device& hwdev = sender_account_keys.get_device();
@@ -752,9 +750,6 @@ bool construct_tx_with_tx_key(
     std::vector<rct::key> amount_keys;
     tx.set_null();
     amount_keys.clear();
-    if (msout) {
-        msout->c.clear();
-    }
 
     tx.version = transaction::get_max_version_for_hf(tx_params.hf_version);
     if (tx.version < txversion::v4_tx_types) {
@@ -891,8 +886,8 @@ bool construct_tx_with_tx_key(
             return false;
         }
 
-        // check that derivated key is equal with real output key (if non multisig)
-        if (!msout && !(in_ephemeral.pub == src_entr.outputs[src_entr.real_output].second.dest)) {
+        // check that derivated key is equal with real output key
+        if (!(in_ephemeral.pub == src_entr.outputs[src_entr.real_output].second.dest)) {
             log::error(
                     globallogcat,
                     "derived public key mismatch with output public key at index {}, real out "
@@ -913,7 +908,7 @@ bool construct_tx_with_tx_key(
         // put key image into tx input
         txin_to_key input_to_key;
         input_to_key.amount = src_entr.amount;
-        input_to_key.k_image = msout ? rct::rct2ki(src_entr.multisig_kLRki.ki) : img;
+        input_to_key.k_image = img;
 
         // fill outputs array and use relative offsets
         for (const tx_source_entry::output_entry& out_entry : src_entr.outputs)
@@ -1113,7 +1108,6 @@ bool construct_tx_with_tx_key(
     rct::keyV dest_keys;
     std::vector<uint64_t> inamounts, outamounts;
     std::vector<unsigned int> index;
-    std::vector<rct::multisig_kLRki> kLRki;
     for (size_t i = 0; i < sources.size(); ++i) {
         rct::ctkey ctkey;
         amount_in += sources[i].amount;
@@ -1126,9 +1120,6 @@ bool construct_tx_with_tx_key(
         sodium_memzero(&ctkey, sizeof(rct::ctkey));
         // inPk: (public key, commitment)
         // will be done when filling in mixRing
-        if (msout) {
-            kLRki.push_back(sources[i].multisig_kLRki);
-        }
     }
     for (size_t i = 0; i < tx.vout.size(); ++i) {
         dest_keys.push_back(rct::pk2rct(std::get<txout_to_key>(tx.vout[i].target).key));
@@ -1183,8 +1174,6 @@ bool construct_tx_with_tx_key(
             amount_in - amount_out,
             mixRing,
             amount_keys,
-            msout ? &kLRki : NULL,
-            msout,
             index,
             outSk,
             rct_config,
@@ -1219,7 +1208,6 @@ bool construct_tx_and_get_tx_key(
         crypto::secret_key& tx_key,
         std::vector<crypto::secret_key>& additional_tx_keys,
         const rct::RCTConfig& rct_config,
-        rct::multisig_out* msout,
         oxen_construct_tx_params const& tx_params) {
     hw::device& hwdev = sender_account_keys.get_device();
     hwdev.open_tx(
@@ -1255,7 +1243,6 @@ bool construct_tx_and_get_tx_key(
                 tx_key,
                 additional_tx_keys,
                 rct_config,
-                msout,
                 true /*shuffle_outs*/,
                 tx_params);
         hwdev.close_tx();
@@ -1298,7 +1285,6 @@ bool construct_tx(
             tx_key,
             additional_tx_keys,
             rct_config,
-            NULL,
             tx_params);
 }
 //---------------------------------------------------------------

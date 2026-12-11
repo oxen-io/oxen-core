@@ -56,17 +56,12 @@ class PendingTransactionImpl : public PendingTransaction {
     std::vector<std::set<uint32_t>> subaddrIndices() const override;
     // TODO: continue with interface;
 
-    std::string multisigSignData() override;
-    void signMultisigTx() override;
-    std::vector<std::string> signersKeys() const override;
-
   private:
     friend class WalletImpl;
     WalletImpl& m_wallet;
 
     std::pair<int, std::string> m_status;
     std::vector<tools::wallet2::pending_tx> m_pending_tx;
-    std::unordered_set<crypto::public_key> m_signers;
 };
 
 }  // namespace Wallet

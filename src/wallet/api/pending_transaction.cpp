@@ -99,11 +99,6 @@ bool PendingTransactionImpl::commit(std::string_view filename_, bool overwrite, 
         }
         // Commit tx
         else {
-            auto multisigState = m_wallet.multisig(w);
-            if (multisigState.isMultisig && m_signers.size() < multisigState.threshold) {
-                throw std::runtime_error("Not enough signers to send multisig transaction");
-            }
-
             while (!m_pending_tx.empty()) {
                 auto& ptx = m_pending_tx.back();
                 w->commit_tx(ptx, blink);
@@ -195,58 +190,6 @@ std::vector<std::set<uint32_t>> PendingTransactionImpl::subaddrIndices() const {
     for (const auto& ptx : m_pending_tx)
         result.push_back(ptx.construction_data.subaddr_indices);
     return result;
-}
-
-EXPORT
-std::string PendingTransactionImpl::multisigSignData() {
-    try {
-        if (!m_wallet.multisig().isMultisig) {
-            throw std::runtime_error("wallet is not multisig");
-        }
-
-        tools::wallet2::multisig_tx_set txSet;
-        txSet.m_ptx = m_pending_tx;
-        txSet.m_signers = m_signers;
-        auto cipher = m_wallet.wallet()->save_multisig_tx(txSet);
-
-        return oxenc::to_hex(cipher);
-    } catch (const std::exception& e) {
-        m_status = {Status_Error, std::string("Couldn't multisig sign data: ") + e.what()};
-    }
-
-    return std::string();
-}
-
-EXPORT
-void PendingTransactionImpl::signMultisigTx() {
-    try {
-        std::vector<crypto::hash> ignore;
-
-        tools::wallet2::multisig_tx_set txSet;
-        txSet.m_ptx = m_pending_tx;
-        txSet.m_signers = m_signers;
-
-        if (!m_wallet.wallet()->sign_multisig_tx(txSet, ignore)) {
-            throw std::runtime_error("couldn't sign multisig transaction");
-        }
-
-        std::swap(m_pending_tx, txSet.m_ptx);
-        std::swap(m_signers, txSet.m_signers);
-    } catch (const std::exception& e) {
-        m_status = {Status_Error, std::string("Couldn't sign multisig transaction: ") + e.what()};
-    }
-}
-
-EXPORT
-std::vector<std::string> PendingTransactionImpl::signersKeys() const {
-    std::vector<std::string> keys;
-    keys.reserve(m_signers.size());
-
-    for (const auto& signer : m_signers) {
-        keys.emplace_back(tools::base58::encode(cryptonote::t_serializable_object_to_blob(signer)));
-    }
-
-    return keys;
 }
 
 }  // namespace Wallet

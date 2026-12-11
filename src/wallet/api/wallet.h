@@ -112,7 +112,6 @@ class WalletImpl : public Wallet {
     std::string publicViewKey() const override;
     std::string secretSpendKey() const override;
     std::string publicSpendKey() const override;
-    std::string publicMultisigSignerKey() const override;
     std::string path() const override;
     bool store(std::string_view path) override;
     std::string filename() const override;
@@ -177,17 +176,6 @@ class WalletImpl : public Wallet {
     StakeUnlockResult* canRequestStakeUnlock(const std::string& sn_key) override;
 
     StakeUnlockResult* requestStakeUnlock(const std::string& sn_key) override;
-
-    static MultisigState multisig(LockedWallet& w);
-    MultisigState multisig() const override;
-    std::string getMultisigInfo() const override;
-    std::string makeMultisig(const std::vector<std::string>& info, uint32_t threshold) override;
-    std::string exchangeMultisigKeys(const std::vector<std::string>& info) override;
-    bool finalizeMultisig(const std::vector<std::string>& extraMultisigInfo) override;
-    bool exportMultisigImages(std::string& images) override;
-    size_t importMultisigImages(const std::vector<std::string>& images) override;
-    bool hasMultisigPartialKeyImages() const override;
-    PendingTransaction* restoreMultisigTransaction(const std::string& signData) override;
 
     PendingTransaction* createTransactionMultDest(
             const std::vector<std::string>& dst_addr,
@@ -261,11 +249,6 @@ class WalletImpl : public Wallet {
     bool verifySignedMessage(
             const std::string& message,
             const std::string& address,
-            const std::string& signature) const override;
-    std::string signMultisigParticipant(const std::string& message) const override;
-    bool verifyMessageWithPublicKey(
-            const std::string& message,
-            const std::string& publicKey,
             const std::string& signature) const override;
     void startRefresh() override;
     void pauseRefresh() override;

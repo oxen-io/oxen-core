@@ -61,7 +61,6 @@ void GET_BALANCE::response::serialize(levin_kv::archive& ar) {
     ar.value("unlocked_balance", unlocked_balance);
     ar.value("accrued_balance", accrued_balance);
     ar.value("accrued_balance_next_payout", accrued_balance_next_payout);
-    ar.value("multisig_import_needed", multisig_import_needed);
     ar.value("per_subaddress", per_subaddress);
     ar.value("blocks_to_unlock", blocks_to_unlock);
     ar.value("time_to_unlock", time_to_unlock);
@@ -193,7 +192,6 @@ void TRANSFER::response::serialize(levin_kv::archive& ar) {
     ar.value("fee", fee);
     ar.value("tx_blob", tx_blob);
     ar.value("tx_metadata", tx_metadata);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 
@@ -221,7 +219,6 @@ void TRANSFER_SPLIT::response::serialize(levin_kv::archive& ar) {
     ar.value("fee_list", fee_list);
     ar.value("tx_blob_list", tx_blob_list);
     ar.value("tx_metadata_list", tx_metadata_list);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 
@@ -246,7 +243,6 @@ void DESCRIBE_TRANSFER::transfer_description::serialize(levin_kv::archive& ar) {
 
 void DESCRIBE_TRANSFER::request::serialize(levin_kv::archive& ar) {
     ar.value("unsigned_txset", unsigned_txset);
-    ar.value("multisig_txset", multisig_txset);
 }
 
 void DESCRIBE_TRANSFER::response::serialize(levin_kv::archive& ar) {
@@ -292,7 +288,6 @@ void SWEEP_DUST::response::serialize(levin_kv::archive& ar) {
     ar.value("fee_list", fee_list);
     ar.value("tx_blob_list", tx_blob_list);
     ar.value("tx_metadata_list", tx_metadata_list);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 
@@ -323,7 +318,6 @@ void SWEEP_ALL::response::serialize(levin_kv::archive& ar) {
     ar.value("fee_list", fee_list);
     ar.value("tx_blob_list", tx_blob_list);
     ar.value("tx_metadata_list", tx_metadata_list);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 
@@ -347,7 +341,6 @@ void SWEEP_SINGLE::response::serialize(levin_kv::archive& ar) {
     ar.value("fee", fee);
     ar.value("tx_blob", tx_blob);
     ar.value("tx_metadata", tx_metadata);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 
@@ -810,76 +803,6 @@ void RESTORE_DETERMINISTIC_WALLET::response::serialize(levin_kv::archive& ar) {
     ar.value("was_deprecated", was_deprecated);
 }
 
-void IS_MULTISIG::response::serialize(levin_kv::archive& ar) {
-    ar.value("multisig", multisig);
-    ar.value("ready", ready);
-    ar.value("threshold", threshold);
-    ar.value("total", total);
-}
-
-void PREPARE_MULTISIG::response::serialize(levin_kv::archive& ar) {
-    ar.value("multisig_info", multisig_info);
-}
-
-void MAKE_MULTISIG::request::serialize(levin_kv::archive& ar) {
-    ar.value("multisig_info", multisig_info);
-    ar.value("threshold", threshold);
-    ar.value("password", password);
-}
-
-void MAKE_MULTISIG::response::serialize(levin_kv::archive& ar) {
-    ar.value("address", address);
-    ar.value("multisig_info", multisig_info);
-}
-
-void EXPORT_MULTISIG::response::serialize(levin_kv::archive& ar) {
-    ar.value("info", info);
-}
-
-void IMPORT_MULTISIG::request::serialize(levin_kv::archive& ar) {
-    ar.value("info", info);
-}
-
-void IMPORT_MULTISIG::response::serialize(levin_kv::archive& ar) {
-    ar.value("n_outputs", n_outputs);
-}
-
-void FINALIZE_MULTISIG::request::serialize(levin_kv::archive& ar) {
-    ar.value("password", password);
-    ar.value("multisig_info", multisig_info);
-}
-
-void FINALIZE_MULTISIG::response::serialize(levin_kv::archive& ar) {
-    ar.value("address", address);
-}
-
-void EXCHANGE_MULTISIG_KEYS::request::serialize(levin_kv::archive& ar) {
-    ar.value("password", password);
-    ar.value("multisig_info", multisig_info);
-}
-
-void EXCHANGE_MULTISIG_KEYS::response::serialize(levin_kv::archive& ar) {
-    ar.value("address", address);
-    ar.value("multisig_info", multisig_info);
-}
-
-void SIGN_MULTISIG::request::serialize(levin_kv::archive& ar) {
-    ar.value("tx_data_hex", tx_data_hex);
-}
-
-void SIGN_MULTISIG::response::serialize(levin_kv::archive& ar) {
-    ar.value("tx_data_hex", tx_data_hex);
-    ar.value("tx_hash_list", tx_hash_list);
-}
-
-void SUBMIT_MULTISIG::request::serialize(levin_kv::archive& ar) {
-    ar.value("tx_data_hex", tx_data_hex);
-}
-
-void SUBMIT_MULTISIG::response::serialize(levin_kv::archive& ar) {
-    ar.value("tx_hash_list", tx_hash_list);
-}
-
 void GET_VERSION::response::serialize(levin_kv::archive& ar) {
     ar.value("version", version);
 }
@@ -903,7 +826,6 @@ void STAKE::response::serialize(levin_kv::archive& ar) {
     ar.value("fee", fee);
     ar.value("tx_blob", tx_blob);
     ar.value("tx_metadata", tx_metadata);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 
@@ -922,7 +844,6 @@ void REGISTER_SERVICE_NODE::response::serialize(levin_kv::archive& ar) {
     ar.value("fee", fee);
     ar.value("tx_blob", tx_blob);
     ar.value("tx_metadata", tx_metadata);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 
@@ -1002,7 +923,6 @@ void ONS_BUY_MAPPING::response::serialize(levin_kv::archive& ar) {
     ar.value("fee", fee);
     ar.value("tx_blob", tx_blob);
     ar.value("tx_metadata", tx_metadata);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 
@@ -1041,7 +961,6 @@ void ONS_UPDATE_MAPPING::response::serialize(levin_kv::archive& ar) {
     ar.value("fee", fee);
     ar.value("tx_blob", tx_blob);
     ar.value("tx_metadata", tx_metadata);
-    ar.value("multisig_txset", multisig_txset);
     ar.value("unsigned_txset", unsigned_txset);
 }
 

@@ -56,7 +56,6 @@ void account_keys::serialize(levin_kv::archive& ar) {
     ar.value("m_account_address", m_account_address);
     ar.value("m_spend_secret_key", tools::byte_span(m_spend_secret_key));
     ar.value("m_view_secret_key", tools::byte_span(m_view_secret_key));
-    ar.value("m_multisig_keys", m_multisig_keys);
     ar.value_or(
             "m_encryption_iv",
             tools::byte_span(m_encryption_iv),
@@ -98,17 +97,13 @@ static crypto::cleared_string get_key_stream(
 //-----------------------------------------------------------------
 void account_keys::xor_with_key_stream(const crypto::chacha_key& key) {
     // encrypt a large enough byte stream with chacha20
-    crypto::cleared_string key_stream = get_key_stream(
-            key, m_encryption_iv, sizeof(crypto::secret_key) * (2 + m_multisig_keys.size()));
+    crypto::cleared_string key_stream =
+            get_key_stream(key, m_encryption_iv, sizeof(crypto::secret_key) * 2);
     const char* ptr = key_stream.data();
     for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
         m_spend_secret_key[i] ^= *ptr++;
     for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
         m_view_secret_key[i] ^= *ptr++;
-    for (crypto::secret_key& k : m_multisig_keys) {
-        for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
-            k[i] ^= *ptr++;
-    }
 }
 //-----------------------------------------------------------------
 void account_keys::encrypt(const crypto::chacha_key& key) {
@@ -145,7 +140,6 @@ void account_base::set_null() {
 //-----------------------------------------------------------------
 void account_base::forget_spend_key() {
     m_keys.m_spend_secret_key = crypto::secret_key();
-    m_keys.m_multisig_keys.clear();
 }
 //-----------------------------------------------------------------
 static uint64_t creation_timestamp(bool use_genesis_timestamp) {
@@ -205,23 +199,6 @@ void account_base::create_from_keys(
 void account_base::create_from_viewkey(
         const cryptonote::account_public_address& address, const crypto::secret_key& viewkey) {
     create_from_keys(address, crypto::secret_key{}, viewkey);
-}
-//-----------------------------------------------------------------
-bool account_base::make_multisig(
-        const crypto::secret_key& view_secret_key,
-        const crypto::secret_key& spend_secret_key,
-        const crypto::public_key& spend_public_key,
-        const std::vector<crypto::secret_key>& multisig_keys) {
-    m_keys.m_account_address.m_spend_public_key = spend_public_key;
-    m_keys.m_view_secret_key = view_secret_key;
-    m_keys.m_spend_secret_key = spend_secret_key;
-    m_keys.m_multisig_keys = multisig_keys;
-    return crypto::secret_key_to_public_key(
-            view_secret_key, m_keys.m_account_address.m_view_public_key);
-}
-//-----------------------------------------------------------------
-void account_base::finalize_multisig(const crypto::public_key& spend_public_key) {
-    m_keys.m_account_address.m_spend_public_key = spend_public_key;
 }
 //-----------------------------------------------------------------
 const account_keys& account_base::get_keys() const {

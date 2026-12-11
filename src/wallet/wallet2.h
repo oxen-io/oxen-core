@@ -54,8 +54,6 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
 #include "cryptonote_core/oxen_name_system.h"
-#include "multisig_info.h"
-#include "multisig_sig.h"
 #include "node_rpc_proxy.h"
 #include "pending_tx.h"
 #include "ringct/rctOps.h"
@@ -401,7 +399,6 @@ class wallet2 {
     using pending_tx = wallet::pending_tx;
     using unsigned_tx_set = wallet::unsigned_tx_set;
     using signed_tx_set = wallet::signed_tx_set;
-    using multisig_tx_set = wallet::multisig_tx_set;
     using payment_container = std::unordered_multimap<crypto::hash, payment_details>;
 
     struct keys_file_data {
@@ -472,19 +469,6 @@ class wallet2 {
     };
 
     /*!
-     * \brief  Generates a wallet or restores one.
-     * \param  wallet_              Name of wallet file
-     * \param  password             Password of wallet file
-     * \param  multisig_data        The multisig restore info and keys
-     * \param  create_address_file  Whether to create an address file (defaults to yes)
-     */
-    void generate(
-            const fs::path& wallet_,
-            const crypto::cleared_string& password,
-            const crypto::cleared_string& multisig_data,
-            bool create_address_file = true);
-
-    /*!
      * \brief Generates a wallet or restores one.
      * \param  wallet_              Name of wallet file
      * \param  password             Password of wallet file
@@ -531,72 +515,6 @@ class wallet2 {
             const cryptonote::account_public_address& account_public_address,
             const crypto::secret_key& viewkey = crypto::secret_key(),
             bool create_address_file = true);
-    /*!
-     * \brief Creates a multisig wallet
-     * \return empty if done, non empty if we need to send another string
-     * to other participants
-     */
-    std::string make_multisig(
-            const crypto::cleared_string& password,
-            const std::vector<std::string>& info,
-            uint32_t threshold);
-    /*!
-     * \brief Creates a multisig wallet
-     * \return empty if done, non empty if we need to send another string
-     * to other participants
-     */
-    std::string make_multisig(
-            const crypto::cleared_string& password,
-            const std::vector<crypto::secret_key>& view_keys,
-            const std::vector<crypto::public_key>& spend_keys,
-            uint32_t threshold);
-    std::string exchange_multisig_keys(
-            const crypto::cleared_string& password, const std::vector<std::string>& info);
-    /*!
-     * \brief Any but first round of keys exchange
-     */
-    std::string exchange_multisig_keys(
-            const crypto::cleared_string& password,
-            std::unordered_set<crypto::public_key> pkeys,
-            std::vector<crypto::public_key> signers);
-    /*!
-     * \brief Finalizes creation of a multisig wallet
-     */
-    bool finalize_multisig(
-            const crypto::cleared_string& password, const std::vector<std::string>& info);
-    /*!
-     * \brief Finalizes creation of a multisig wallet
-     */
-    bool finalize_multisig(
-            const crypto::cleared_string& password,
-            const std::unordered_set<crypto::public_key>& pkeys,
-            std::vector<crypto::public_key> signers);
-    /*!
-     * Get a packaged multisig information string
-     */
-    std::string get_multisig_info() const;
-    /*!
-     * Verifies and extracts keys from a packaged multisig information string
-     */
-    static bool verify_multisig_info(
-            const std::string& data, crypto::secret_key& skey, crypto::public_key& pkey);
-    /*!
-     * Verifies and extracts keys from a packaged multisig information string
-     */
-    static bool verify_extra_multisig_info(
-            const std::string& data,
-            std::unordered_set<crypto::public_key>& pkeys,
-            crypto::public_key& signer);
-    /*!
-     * Export multisig info
-     * This will generate and remember new k values
-     */
-    std::string export_multisig();
-    /*!
-     * Import a set of multisig info from multisig partners
-     * \return the number of inputs which were imported
-     */
-    size_t import_multisig(std::vector<std::string> info);
     /*!
      * \brief Rewrites to the wallet file for wallet upgrade (doesn't generate key, assumes it's
      * already there) \param wallet_name Name of wallet file (should exist) \param password Password
@@ -749,13 +667,7 @@ class wallet2 {
 
     cryptonote::network_type nettype() const { return m_nettype; }
     bool watch_only() const { return m_watch_only; }
-    bool multisig(bool* ready = NULL, uint32_t* threshold = NULL, uint32_t* total = NULL) const;
-    bool has_multisig_partial_key_images() const;
     bool has_unknown_key_images() const;
-    bool get_multisig_seed(
-            crypto::cleared_string& seed,
-            const crypto::cleared_string& passphrase = std::string(),
-            bool raw = true) const;
 
     // locked & unlocked balance of given or current subaddress account
     uint64_t balance(uint32_t subaddr_index_major, bool strict) const;
@@ -790,11 +702,6 @@ class wallet2 {
     void commit_tx(std::vector<pending_tx>& ptx_vector, bool blink = false);
     bool save_tx(const std::vector<pending_tx>& ptx_vector, const fs::path& filename) const;
     std::string dump_tx_to_str(const std::vector<pending_tx>& ptx_vector) const;
-    std::string save_multisig_tx(multisig_tx_set txs);
-    bool save_multisig_tx(const multisig_tx_set& txs, const fs::path& filename);
-    std::string save_multisig_tx(const std::vector<pending_tx>& ptx_vector);
-    bool save_multisig_tx(const std::vector<pending_tx>& ptx_vector, const fs::path& filename);
-    multisig_tx_set make_multisig_tx_set(const std::vector<pending_tx>& ptx_vector) const;
     // load unsigned tx from file and sign it. Takes confirmation callback as argument. Used by the
     // cli wallet
     bool sign_tx(
@@ -874,25 +781,6 @@ class wallet2 {
     bool sanity_check(
             const std::vector<pending_tx>& ptx_vector,
             std::vector<cryptonote::tx_destination_entry> dsts) const;
-    bool parse_multisig_tx_from_str(
-            std::string_view multisig_tx_st, multisig_tx_set& exported_txs) const;
-    bool load_multisig_tx(
-            std::string blob,
-            multisig_tx_set& exported_txs,
-            std::function<bool(const multisig_tx_set&)> accept_func = NULL);
-    bool load_multisig_tx_from_file(
-            const fs::path& filename,
-            multisig_tx_set& exported_txs,
-            std::function<bool(const multisig_tx_set&)> accept_func = NULL);
-    bool sign_multisig_tx_from_file(
-            const fs::path& filename,
-            std::vector<crypto::hash>& txids,
-            std::function<bool(const multisig_tx_set&)> accept_func);
-    bool sign_multisig_tx(multisig_tx_set& exported_txs, std::vector<crypto::hash>& txids);
-    bool sign_multisig_tx_to_file(
-            multisig_tx_set& exported_txs,
-            const fs::path& filename,
-            std::vector<crypto::hash>& txids);
     std::vector<pending_tx> create_unmixable_sweep_transactions();
     void discard_unmixable_outputs();
     bool check_connection(
@@ -1391,25 +1279,6 @@ class wallet2 {
             const cryptonote::account_public_address& address,
             std::string_view signature);
 
-    /*!
-     * \brief sign_multisig_participant signs given message with the multisig public signer key
-     * \param data                      message to sign
-     * \throws                          if wallet is not multisig
-     * \return                          signature
-     */
-    std::string sign_multisig_participant(std::string_view data) const;
-    /*!
-     * \brief verify_with_public_key verifies message was signed with given public key
-     * \param data                   message
-     * \param public_key             public key to check signature
-     * \param signature              signature of the message
-     * \return                       true if the signature is correct
-     */
-    bool verify_with_public_key(
-            std::string_view data,
-            const crypto::public_key& public_key,
-            std::string_view signature) const;
-
     // Import/Export wallet data
     std::pair<size_t, std::vector<transfer_details>> export_outputs(bool all = false) const;
     std::string export_outputs_to_str(bool all = false) const;
@@ -1542,11 +1411,6 @@ class wallet2 {
     const char* const ATTRIBUTE_DESCRIPTION = "wallet2.description";
     void set_attribute(const std::string& key, const std::string& value);
     std::optional<std::string> get_attribute(const std::string& key) const;
-
-    crypto::public_key get_multisig_signer_public_key(const crypto::secret_key& spend_skey) const;
-    crypto::public_key get_multisig_signer_public_key() const;
-    crypto::public_key get_multisig_signing_public_key(size_t idx) const;
-    crypto::public_key get_multisig_signing_public_key(const crypto::secret_key& skey) const;
 
     template <std::derived_from<cryptonote::rpc::BINARY> RPC>
     bool invoke_http(
@@ -1953,18 +1817,6 @@ class wallet2 {
             bool pool,
             bool blink);
     void trim_hashchain();
-    crypto::key_image get_multisig_composite_key_image(size_t n) const;
-    rct::multisig_kLRki get_multisig_composite_kLRki(
-            size_t n,
-            const std::unordered_set<crypto::public_key>& ignore_set,
-            std::unordered_set<rct::key>& used_L,
-            std::unordered_set<rct::key>& new_used_L) const;
-    rct::multisig_kLRki get_multisig_kLRki(size_t n, const rct::key& k) const;
-    rct::key get_multisig_k(size_t idx, const std::unordered_set<rct::key>& used_L) const;
-    void update_multisig_rescan_info(
-            const std::vector<std::vector<rct::key>>& multisig_k,
-            const std::vector<std::vector<wallet::multisig_info>>& info,
-            size_t n);
     bool add_rings(const crypto::chacha_key& key, const cryptonote::transaction_prefix& tx);
     bool add_rings(const cryptonote::transaction_prefix& tx);
     bool remove_rings(const cryptonote::transaction_prefix& tx);
@@ -1980,14 +1832,6 @@ class wallet2 {
     bool get_output_blacklist(std::vector<uint64_t>& blacklist);
 
     uint64_t get_segregation_fork_height() const;
-    void unpack_multisig_info(
-            const std::vector<std::string>& info,
-            std::vector<crypto::public_key>& public_keys,
-            std::vector<crypto::secret_key>& secret_keys) const;
-    bool unpack_extra_multisig_info(
-            const std::vector<std::string>& info,
-            std::vector<crypto::public_key>& signers,
-            std::unordered_set<crypto::public_key>& pkeys) const;
 
     void cache_tx_data(
             const cryptonote::transaction& tx,
@@ -2037,8 +1881,6 @@ class wallet2 {
     std::pair<std::map<std::string, std::string>, std::vector<std::string>> m_account_tags;
     uint64_t m_upper_transaction_weight_limit;  // TODO: auto-calc this value or request from
                                                 // daemon, now use some fixed value
-    const std::vector<std::vector<wallet::multisig_info>>* m_multisig_rescan_info;
-    const std::vector<std::vector<rct::key>>* m_multisig_rescan_k;
     std::unordered_map<crypto::public_key, crypto::key_image> m_cold_key_images;
 
     std::atomic<bool> m_run;
@@ -2050,13 +1892,6 @@ class wallet2 {
     std::string seed_language; /*!< Language of the mnemonics (seed). */
     bool is_old_file_format;   /*!< Whether the wallet file is of an old file format */
     bool m_watch_only;         /*!< no spend key */
-    bool m_multisig;           /*!< if > 1 spend secret key will not match spend public key */
-    uint32_t m_multisig_threshold;
-    std::vector<crypto::public_key> m_multisig_signers;
-    // in case of general M/N multisig wallet we should perform N - M + 1 key exchange rounds and
-    // remember how many rounds are passed.
-    uint32_t m_multisig_rounds_passed;
-    std::vector<crypto::public_key> m_multisig_derivations;
     bool m_always_confirm_transfers;
     bool m_print_ring_members;
     bool m_store_tx_info; /*!< request txkey to be returned in RPC, and store in the wallet cache

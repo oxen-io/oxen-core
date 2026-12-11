@@ -8,7 +8,7 @@ set -o errexit
 os="$(uname -s)"
 
 anybad=
-for bin in oxend oxen-{wallet-{cli,rpc},gen-trusted-multisig,blockchain-{ancestry,depth,export,import,mark-spent-outputs,stats,usage}}; do
+for bin in oxend oxen-{wallet-{cli,rpc},blockchain-{ancestry,depth,export,import,mark-spent-outputs,stats,usage}}; do
     bad=
     if [ "$os" == "Darwin" ]; then
         if otool -L bin/$bin | grep -Ev '^bin/'$bin':|^\s*(/usr/lib/lib(System|c\+\+|objc)\.|/System/Library/Frameworks/(AppKit|CoreFoundation|IOKit|SystemConfiguration|Security))'; then

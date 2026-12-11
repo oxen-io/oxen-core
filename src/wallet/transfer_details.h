@@ -31,7 +31,7 @@
 
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/subaddress_index.h"
-#include "multisig_info.h"
+#include "legacy_multisig.h"
 
 namespace wallet {
 
@@ -55,9 +55,6 @@ struct transfer_details {
                                // requested
     size_t m_pk_index;
     cryptonote::subaddress_index m_subaddr_index;
-    bool m_key_image_partial;
-    std::vector<rct::key> m_multisig_k;
-    std::vector<multisig_info> m_multisig_info;  // one per other participant
     std::vector<std::pair<uint64_t, crypto::hash>> m_uses;
 
     bool is_rct() const { return m_rct; }
@@ -87,9 +84,13 @@ void serialize_object(Archive& ar, transfer_details& x) {
     field(ar, "m_key_image_request", x.m_key_image_request);
     field(ar, "m_pk_index", x.m_pk_index);
     field(ar, "m_subaddr_index", x.m_subaddr_index);
-    field(ar, "m_key_image_partial", x.m_key_image_partial);
-    field(ar, "m_multisig_k", x.m_multisig_k);
-    field(ar, "m_multisig_info", x.m_multisig_info);
+    // Multisig wallets, which are no longer supported, kept data here.
+    bool unused_key_image_partial = false;
+    std::vector<rct::key> unused_multisig_k;
+    std::vector<legacy::multisig_info> unused_multisig_info;
+    field(ar, "m_key_image_partial", unused_key_image_partial);
+    field(ar, "m_multisig_k", unused_multisig_k);
+    field(ar, "m_multisig_info", unused_multisig_info);
     field(ar, "m_uses", x.m_uses);
 }
 
@@ -115,9 +116,13 @@ void serialize(Archive& a, wallet::transfer_details& x, const unsigned int ver) 
     a & x.m_key_image_known;
     a & x.m_pk_index;
     a & x.m_subaddr_index;
-    a & x.m_multisig_info;
-    a & x.m_multisig_k;
-    a & x.m_key_image_partial;
+    // Multisig wallets, which are no longer supported, kept data here.
+    std::vector<wallet::legacy::multisig_info> unused_multisig_info;
+    std::vector<rct::key> unused_multisig_k;
+    bool unused_key_image_partial = false;
+    a & unused_multisig_info;
+    a & unused_multisig_k;
+    a & unused_key_image_partial;
     if (ver > 9)
         a & x.m_key_image_request;
     if (ver > 10)

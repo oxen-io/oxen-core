@@ -75,30 +75,6 @@ namespace {
             dir /= subdir;
         return dir;
     }
-
-    void checkMultisigWalletReady(LockedWallet& wallet) {
-        if (!wallet.wallet)
-            throw std::runtime_error("Wallet is not initialized yet");
-
-        bool ready;
-        if (!wallet->multisig(&ready))
-            throw std::runtime_error("Wallet is not multisig");
-
-        if (!ready)
-            throw std::runtime_error("Multisig wallet is not finalized yet");
-    }
-
-    void checkMultisigWalletNotReady(LockedWallet& wallet) {
-        if (!wallet.wallet)
-            throw std::runtime_error("Wallet is not initialized yet");
-
-        bool ready;
-        if (!wallet->multisig(&ready))
-            throw std::runtime_error("Wallet is not multisig");
-
-        if (ready)
-            throw std::runtime_error("Multisig wallet is already finalized");
-    }
 }  // namespace
 
 struct Wallet2CallbackImpl : public tools::i_wallet2_callback {
@@ -833,16 +809,6 @@ std::string WalletImpl::publicSpendKey() const {
 }
 
 EXPORT
-std::string WalletImpl::publicMultisigSignerKey() const {
-    try {
-        crypto::public_key signer = wallet()->get_multisig_signer_public_key();
-        return tools::hex_guts(signer);
-    } catch (const std::exception&) {
-        return "";
-    }
-}
-
-EXPORT
 std::string WalletImpl::path() const {
     return tools::path_to_str(wallet()->path());
 }
@@ -1205,175 +1171,6 @@ void WalletImpl::setSubaddressLabel(
     }
 }
 
-MultisigState WalletImpl::multisig(LockedWallet& w) {
-    MultisigState state;
-    state.isMultisig = w->multisig(&state.isReady, &state.threshold, &state.total);
-    return state;
-}
-
-EXPORT
-MultisigState WalletImpl::multisig() const {
-    auto w = wallet();
-    return multisig(w);
-}
-
-EXPORT
-std::string WalletImpl::getMultisigInfo() const {
-    try {
-        clearStatus();
-        return wallet()->get_multisig_info();
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on generating multisig info: {}", e.what());
-        setStatusError(std::string("Failed to get multisig info: ") + e.what());
-    }
-
-    return {};
-}
-
-EXPORT
-std::string WalletImpl::makeMultisig(const std::vector<std::string>& info, uint32_t threshold) {
-    try {
-        clearStatus();
-
-        auto w = wallet();
-        if (w->multisig())
-            throw std::runtime_error("Wallet is already multisig");
-
-        return w->make_multisig(crypto::cleared_string(m_password), info, threshold);
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on making multisig wallet: {}", e.what());
-        setStatusError(std::string("Failed to make multisig: ") + e.what());
-    }
-
-    return {};
-}
-
-EXPORT
-std::string WalletImpl::exchangeMultisigKeys(const std::vector<std::string>& info) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletNotReady(w);
-
-        return w->exchange_multisig_keys(crypto::cleared_string(m_password), info);
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on exchanging multisig keys: {}", e.what());
-        setStatusError(std::string("Failed to make multisig: ") + e.what());
-    }
-
-    return {};
-}
-
-EXPORT
-bool WalletImpl::finalizeMultisig(const std::vector<std::string>& extraMultisigInfo) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletNotReady(w);
-
-        if (w->finalize_multisig(crypto::cleared_string(m_password), extraMultisigInfo)) {
-            return true;
-        }
-
-        setStatusError("Failed to finalize multisig wallet creation");
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on finalizing multisig wallet creation: {}", e.what());
-        setStatusError(std::string("Failed to finalize multisig wallet creation: ") + e.what());
-    }
-
-    return false;
-}
-
-EXPORT
-bool WalletImpl::exportMultisigImages(std::string& images) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletReady(w);
-
-        auto blob = w->export_multisig();
-        images = oxenc::to_hex(blob);
-        return true;
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on exporting multisig images: {}", e.what());
-        setStatusError(std::string("Failed to export multisig images: ") + e.what());
-    }
-
-    return false;
-}
-
-EXPORT
-size_t WalletImpl::importMultisigImages(const std::vector<std::string>& images) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletReady(w);
-
-        std::vector<std::string> blobs;
-        blobs.reserve(images.size());
-
-        for (const auto& image : images) {
-            if (!oxenc::is_hex(image)) {
-                log::error(logcat, "Failed to parse imported multisig images");
-                setStatusError("Failed to parse imported multisig images");
-                return 0;
-            }
-
-            blobs.push_back(oxenc::from_hex(image));
-        }
-
-        return w->import_multisig(blobs);
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on importing multisig images: {}", e.what());
-        setStatusError(std::string("Failed to import multisig images: ") + e.what());
-    }
-
-    return 0;
-}
-
-EXPORT
-bool WalletImpl::hasMultisigPartialKeyImages() const {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletReady(w);
-
-        return w->has_multisig_partial_key_images();
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on checking for partial multisig key images: {}", e.what());
-        setStatusError(std::string("Failed to check for partial multisig key images: ") + e.what());
-    }
-
-    return false;
-}
-
-EXPORT
-PendingTransaction* WalletImpl::restoreMultisigTransaction(const std::string& signData) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletReady(w);
-
-        if (!oxenc::is_hex(signData))
-            throw std::runtime_error("Failed to deserialize multisig transaction");
-
-        tools::wallet2::multisig_tx_set txSet;
-        if (!w->load_multisig_tx(oxenc::from_hex(signData), txSet, {}))
-            throw std::runtime_error("couldn't parse multisig transaction data");
-
-        auto ptx = new PendingTransactionImpl(*this);
-        ptx->m_pending_tx = txSet.m_ptx;
-        ptx->m_signers = txSet.m_signers;
-
-        return ptx;
-    } catch (std::exception& e) {
-        log::error(logcat, "Error on restoring multisig transaction: {}", e.what());
-        setStatusError(std::string("Failed to restore multisig transaction: ") + e.what());
-    }
-
-    return nullptr;
-}
-
 // TODO:
 // - check / design how "Transaction" can be single interface
 // (instead of few different data structures within wallet2 implementation:
@@ -1487,11 +1284,6 @@ PendingTransaction* WalletImpl::createTransactionMultDest(
                         extra,
                         subaddr_account,
                         subaddr_indices);
-            }
-            if (multisig().isMultisig) {
-                auto tx_set = w->make_multisig_tx_set(transaction->m_pending_tx);
-                transaction->m_pending_tx = tx_set.m_ptx;
-                transaction->m_signers = tx_set.m_signers;
             }
         } catch (const tools::error::daemon_busy&) {
             // TODO: make it translatable with "tr"?
@@ -1959,46 +1751,6 @@ bool WalletImpl::verifySignedMessage(
         return false;
 
     return wallet()->verify(message, info.address, signature);
-}
-
-EXPORT
-std::string WalletImpl::signMultisigParticipant(const std::string& message) const {
-    clearStatus();
-
-    bool ready = false;
-    auto w = wallet();
-    if (!w->multisig(&ready) || !ready) {
-        setStatusError("The wallet must be in multisig ready state");
-        return {};
-    }
-
-    try {
-        return w->sign_multisig_participant(message);
-    } catch (const std::exception& e) {
-        setStatusError(e.what());
-    }
-
-    return {};
-}
-
-EXPORT
-bool WalletImpl::verifyMessageWithPublicKey(
-        const std::string& message,
-        const std::string& publicKey,
-        const std::string& signature) const {
-    clearStatus();
-
-    crypto::public_key pkey;
-    if (!tools::try_load_from_hex_guts(publicKey, pkey))
-        return setStatusError("Given string is not a key");
-
-    try {
-        return wallet()->verify_with_public_key(message, pkey, signature);
-    } catch (const std::exception& e) {
-        return setStatusError(e.what());
-    }
-
-    return false;
 }
 
 EXPORT
