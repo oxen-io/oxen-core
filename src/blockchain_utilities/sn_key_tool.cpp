@@ -105,16 +105,19 @@ std::string display_ed(
         const crypto::ed25519_secret_key& seckey,
         const crypto::ed25519_public_key& pubkey,
         const crypto::x25519_public_key& x_pubkey) {
+    auto bls381_pubkey = eth::bls381::get_pubkey(eth::bls381::derive_from_ed25519(seckey));
     return fmt::format(
             R"(
 Public key:      {0:x}
 X25519 pubkey:   {1:x}
 BLS381 pubkey:   {2:x}
+BLS381 uncomp.:  {3:x}
 Lokinet address: {0:a}.snode
 )",
             pubkey,
             x_pubkey,
-            eth::bls381::get_pubkey(eth::bls381::derive_from_ed25519(seckey)));
+            bls381_pubkey,
+            eth::bls381::uncompress(bls381_pubkey));
 }
 std::string display_legacy(const crypto::ed25519_public_key& pubkey) {
     return fmt::format(

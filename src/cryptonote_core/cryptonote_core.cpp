@@ -1360,6 +1360,11 @@ bool core::init_service_keys() {
     if (m_service_node) {
         log::info(globallogcat, style, "- bn254: {:x}", keys.pub_bls);
         log::info(globallogcat, style, "- bls381: {:x}", keys.pub_bls381);
+        log::info(
+                globallogcat,
+                style,
+                "- bls381(uncomp.): {:x}",
+                eth::bls381::uncompress(keys.pub_bls381));
         log::info(globallogcat, style, "- lokinet: {:a}.snode", keys.pub_ed25519);
     }
 
