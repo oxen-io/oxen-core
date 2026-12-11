@@ -1358,7 +1358,7 @@ bool core::init_service_keys() {
     log::info(globallogcat, style, "- x25519: {:x}", keys.pub_x25519);
     // .snode address is the ed25519 pubkey, encoded with base32z and with .snode appended:
     if (m_service_node) {
-        log::info(globallogcat, style, "- bls: {:x}", keys.pub_bls);
+        log::info(globallogcat, style, "- bn254: {:x}", keys.pub_bls);
         log::info(globallogcat, style, "- bls381: {:x}", keys.pub_bls381);
         log::info(globallogcat, style, "- lokinet: {:a}.snode", keys.pub_ed25519);
     }
