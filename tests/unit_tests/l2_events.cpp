@@ -405,7 +405,8 @@ TEST(l2_events, invalid_loaded_key_tx_rejected) {
     eth::event::BLS381PubkeysLoaded loaded{L2_HEIGHT};
     loaded.pubkeys = {{SN_PUBKEY, BLS381_PUBKEY_A}, {SN_PUBKEY_2, BLS381_PUBKEY_B}};
     std::string reason;
-    EXPECT_TRUE(eth::validate_event_tx(loaded.txtype, HF_BLS381, make_tx(loaded), &reason))
+    EXPECT_TRUE(eth::validate_event_tx(
+            loaded.txtype, HF_BLS381, cryptonote::network_type::MAINNET, 1, make_tx(loaded), &reason))
             << reason;
 
     // A null key would clear the node's key, and a key that is not a point of G1 (the compressed
@@ -416,7 +417,8 @@ TEST(l2_events, invalid_loaded_key_tx_rejected) {
                              "0123456789abcdef0123456789abcdef"sv)}) {
         loaded.pubkeys[1].bls381_pubkey = bad;
         reason.clear();
-        EXPECT_FALSE(eth::validate_event_tx(loaded.txtype, HF_BLS381, make_tx(loaded), &reason));
+        EXPECT_FALSE(eth::validate_event_tx(
+            loaded.txtype, HF_BLS381, cryptonote::network_type::MAINNET, 1, make_tx(loaded), &reason));
         EXPECT_NE(reason.find("invalid BLS12-381 pubkey"), std::string::npos) << reason;
     }
 }
@@ -494,4 +496,59 @@ TEST(l2_events, proxy_state_serialization) {
     EXPECT_EQ(purge_loaded.in_contract_ed25519, purge.in_contract_ed25519);
     purge_data[0] = 1;
     EXPECT_THROW(serialization::parse_binary(purge_data, purge_loaded), std::runtime_error);
+}
+
+TEST(l2_events, old_staking_requirement_and_purge_types_from_hf23) {
+    using cryptonote::network_type;
+    auto make_tx = [](const auto& event) {
+        cryptonote::transaction tx;
+        tx.version = cryptonote::txversion::v4_tx_types;
+        tx.type = event.txtype;
+        EXPECT_TRUE(cryptonote::add_l2_event_to_tx_extra(tx.extra, event));
+        return tx;
+    };
+    eth::event::StakingRequirementUpdated req{CHAIN_ID, L2_HEIGHT};
+    req.staking_requirement = 20'000'000'000;
+    eth::event::ServiceNodePurge purge{CHAIN_ID, L2_HEIGHT};
+    purge.bls_pubkey = BLS_PUBKEY;
+    eth::event::StakingRequirementUpdatedV2 req_v2{L2_HEIGHT};
+    req_v2.staking_requirement = 20'000'000'000;
+    eth::event::ServiceNodePurgeV2 purge_v2{L2_HEIGHT};
+    purge_v2.sn_pubkey = SN_PUBKEY;
+    const auto req_tx = make_tx(req), purge_tx = make_tx(purge), req_v2_tx = make_tx(req_v2),
+               purge_v2_tx = make_tx(purge_v2);
+
+    // `block_height` is the height of the block for block validation, nullopt for the mempool.
+    auto valid = [](const cryptonote::transaction& tx,
+                    cryptonote::hf hf,
+                    network_type net,
+                    std::optional<uint64_t> block_height) {
+        std::string reason;
+        return eth::validate_event_tx(tx.type, hf, net, block_height, tx, &reason);
+    };
+
+    for (auto net :
+         {network_type::MAINNET, network_type::TESTNET, network_type::DEVNET, network_type::FAKECHAIN}) {
+        for (std::optional<uint64_t> height : {std::optional<uint64_t>{}, std::optional<uint64_t>{1000}}) {
+            SCOPED_TRACE("net {} {}"_format(
+                    static_cast<int>(net), height ? "block" : "mempool"));
+            EXPECT_TRUE(valid(req_tx, HF_BEFORE, net, height));
+            EXPECT_TRUE(valid(purge_tx, HF_BEFORE, net, height));
+            EXPECT_FALSE(valid(req_tx, HF_BLS381, net, height));
+            EXPECT_FALSE(valid(purge_tx, HF_BLS381, net, height));
+            EXPECT_TRUE(valid(req_v2_tx, HF_BLS381, net, height));
+            EXPECT_TRUE(valid(purge_v2_tx, HF_BLS381, net, height));
+        }
+    }
+
+    // Testnet's chain has an old-type purge in its block at height 935576, which stays valid
+    // there, and only there: not at the heights around it, not in the mempool, not on another
+    // network, and not for the old staking requirement type.
+    EXPECT_TRUE(valid(purge_tx, HF_BLS381, network_type::TESTNET, 935576));
+    EXPECT_FALSE(valid(purge_tx, HF_BLS381, network_type::TESTNET, 935575));
+    EXPECT_FALSE(valid(purge_tx, HF_BLS381, network_type::TESTNET, 935577));
+    EXPECT_FALSE(valid(purge_tx, HF_BLS381, network_type::TESTNET, std::nullopt));
+    EXPECT_FALSE(valid(purge_tx, HF_BLS381, network_type::MAINNET, 935576));
+    EXPECT_FALSE(valid(purge_tx, HF_BLS381, network_type::DEVNET, 935576));
+    EXPECT_FALSE(valid(req_tx, HF_BLS381, network_type::TESTNET, 935576));
 }

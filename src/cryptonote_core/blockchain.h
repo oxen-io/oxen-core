@@ -1471,6 +1471,9 @@ class Blockchain {
      *
      * @param tx the transaction to validate
      * @param tvc returned information about tx verification
+     * @param block_height the height of the block that contains the transaction, when validating
+     * the transactions of a block being added; nullopt when validating a transaction for the
+     * mempool
      * @param pmax_related_block_height return-by-pointer the height of the most recent block in the
      * input set
      * @param key_image_conflicts if specified then don't fail on duplicate key images but instead
@@ -1481,6 +1484,7 @@ class Blockchain {
     bool check_tx_inputs(
             transaction& tx,
             tx_verification_context& tvc,
+            std::optional<uint64_t> block_height,
             uint64_t* pmax_used_block_height = nullptr,
             std::unordered_set<crypto::key_image>* key_image_conflicts = nullptr);
 

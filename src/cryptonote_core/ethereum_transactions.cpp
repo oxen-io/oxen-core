@@ -42,11 +42,40 @@ bool validate_bls381_pubkeys(
     return true;
 }
 
+// Returns true for the one exception to the rejection of the old purge type from
+// feature::BLS381_EVENTS: testnet's chain already contains such a purge, in its block at height
+// 935576.
+//
+// TODO: this exception exists only so that the existing testnet chain still syncs, and must be
+// deleted the next time testnet is restarted from scratch.
+static bool testnet_purge_exception(
+        cryptonote::txtype tx_type,
+        cryptonote::network_type nettype,
+        std::optional<uint64_t> block_height) {
+    return nettype == cryptonote::network_type::TESTNET && block_height == 935576 &&
+           tx_type == cryptonote::txtype::ethereum_purge_missing_service_node;
+}
+
 bool validate_event_tx(
         cryptonote::txtype tx_type,
         cryptonote::hf hf_version,
+        cryptonote::network_type nettype,
+        std::optional<uint64_t> block_height,
         const cryptonote::transaction& tx,
         std::string* reason) {
+    // From the fork, oxend produces StakingRequirementUpdatedV2 and ServiceNodePurgeV2 instead of
+    // these.  This only applies to transactions being validated for the mempool or a new block: an
+    // old-type transaction mined before the fork stays pending, and is voted down.
+    if (hf_version >= cryptonote::feature::BLS381_EVENTS &&
+        (tx_type == cryptonote::txtype::ethereum_staking_requirement_updated ||
+         tx_type == cryptonote::txtype::ethereum_purge_missing_service_node) &&
+        !testnet_purge_exception(tx_type, nettype, block_height)) {
+        if (reason)
+            *reason = "{} transactions are not allowed from HF{}"_format(
+                    tx_type, static_cast<int>(cryptonote::feature::BLS381_EVENTS));
+        return false;
+    }
+
     auto valid = visit_event_type(tx_type, [&]<typename Event>(const Event&) {
         return validate_event_tx<Event>(hf_version, tx, reason);
     });

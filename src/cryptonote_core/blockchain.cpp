@@ -4136,7 +4136,7 @@ bool Blockchain::check_tx_inputs(
 #endif
 
     auto a = std::chrono::steady_clock::now();
-    bool res = check_tx_inputs(tx, tvc, &max_used_block_height, key_image_conflicts);
+    bool res = check_tx_inputs(tx, tvc, std::nullopt, &max_used_block_height, key_image_conflicts);
     if (m_show_time_stats) {
         size_t ring_size = 0;
         if (!tx.vin.empty() && std::holds_alternative<txin_to_key>(tx.vin[0]))
@@ -4395,6 +4395,7 @@ bool Blockchain::expand_transaction_2(
 bool Blockchain::check_tx_inputs(
         transaction& tx,
         tx_verification_context& tvc,
+        std::optional<uint64_t> block_height,
         uint64_t* pmax_used_block_height,
         std::unordered_set<crypto::key_image>* key_image_conflicts) {
     ZoneScoped;
@@ -4789,7 +4790,8 @@ bool Blockchain::check_tx_inputs(
         }
 
         if (is_l2_event_tx(tx.type)) {
-            if (!eth::validate_event_tx(tx.type, hf_version, tx, &tvc.m_verbose_error)) {
+            if (!eth::validate_event_tx(
+                        tx.type, hf_version, m_nettype, block_height, tx, &tvc.m_verbose_error)) {
                 log::error(logverify, "Failed to validate {} TX: {}", tx.type, tvc.m_verbose_error);
                 return false;
             }
@@ -5694,7 +5696,7 @@ bool Blockchain::handle_block_to_main_chain(
         {
             // validate that transaction inputs and the keys spending them are correct.
             tx_verification_context tvc{};
-            if (!check_tx_inputs(tx, tvc)) {
+            if (!check_tx_inputs(tx, tvc, chain_height)) {
                 log::info(
                         logcat,
                         fg(fmt::terminal_color::red),
