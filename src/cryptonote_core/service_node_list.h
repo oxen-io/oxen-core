@@ -504,10 +504,14 @@ std::optional<std::string> own_bls381_key_mismatch(
 struct service_node_address {
     crypto::public_key sn_pubkey;
     eth::bls_public_key bls_pubkey;
+    // The node's BLS12-381 key recorded from the rewards contract, or null if none is recorded.
+    eth::bls381_public_key bls381_pubkey;
     crypto::x25519_public_key x_pubkey;
     oxen::quic::ipv4 ip;
     uint16_t port;
     std::array<uint16_t, 3> version{};
+    // True for a registered service node, false for a recently removed one.
+    bool registered;
 };
 
 using pubkey_and_sninfo = std::pair<crypto::public_key, std::shared_ptr<const service_node_info>>;
@@ -948,10 +952,12 @@ class service_node_list {
             cb(service_node_address{
                     pk_info.first,
                     pk_info.second->bls_public_key,
+                    pk_info.second->bls381_public_key,
                     sn_pk_is_ed25519_hf ? snpk_to_xpk(pk_info.first) : it->second.pubkey_x25519,
                     proof.public_ip,
                     proof.qnet_port,
-                    proof.version});
+                    proof.version,
+                    true});
         }
 
         if (sn_pk_is_ed25519_hf) {
@@ -966,10 +972,12 @@ class service_node_list {
                     cb(service_node_address{
                             recently_removed_it.service_node_pubkey,
                             recently_removed_it.info.bls_public_key,
+                            recently_removed_it.info.bls381_public_key,
                             it->second.pubkey_x25519,
                             proof.public_ip,
                             proof.qnet_port,
-                            proof.version});
+                            proof.version,
+                            false});
                     continue;
                 }
 
@@ -980,10 +988,12 @@ class service_node_list {
                 cb(service_node_address{
                         recently_removed_it.service_node_pubkey,
                         recently_removed_it.info.bls_public_key,
+                        recently_removed_it.info.bls381_public_key,
                         snpk_to_xpk(recently_removed_it.service_node_pubkey),
                         recently_removed_it.public_ip,
                         recently_removed_it.qnet_port,
-                        recently_removed_it.version});
+                        recently_removed_it.version,
+                        false});
             }
         }
     }

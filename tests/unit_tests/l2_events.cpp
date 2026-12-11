@@ -444,7 +444,7 @@ TEST(l2_events, parse_all_service_node_ids_v2) {
             "0000000000000000000000000000000000000000000000000000000000000000"
             "0000000000000000000000000000000000000000000000000000000000000000"
             "0000000000000000000000000000000000000000000000000000000000000000"sv;
-    eth::ServiceNodeIDsV2 expected{{5, SN_PUBKEY}, {9, SN_PUBKEY_2}};
+    eth::ServiceNodeIDsV2 expected{{5, SN_PUBKEY, BLS381_PUBKEY_A}, {9, SN_PUBKEY_2, {}}};
     EXPECT_EQ(eth::RewardsContract::parse_all_service_node_ids_v2(RESULT), expected);
 
     // The data cut short of the last key.

@@ -650,46 +650,46 @@ ServiceNodeIDsV2 RewardsContract::parse_all_service_node_ids_v2(std::string_view
     result.reserve(num_ids);
     for (uint64_t i = 0; i < num_ids; i++) {
         u256 id;
-        crypto::public_key pubkey;
+        auto& node = result.emplace_back();
+        bls381::pubkey_coordinates coords;
         std::tie(id, ids_hex) = tools::split_hex_into<u256, std::string_view>(ids_hex);
-        std::tie(pubkey, ed_hex) =
+        std::tie(node.ed25519_pubkey, ed_hex) =
                 tools::split_hex_into<crypto::public_key, std::string_view>(ed_hex);
-        result.emplace_back(tools::decode_integer_be(id), pubkey);
+        std::tie(coords, bls_hex) =
+                tools::split_hex_into<bls381::pubkey_coordinates, std::string_view>(bls_hex);
+        node.id = tools::decode_integer_be(id);
+        if (std::any_of(coords.begin(), coords.end(), [](uint8_t b) { return b != 0; }))
+            node.bls381_pubkey = bls381::compress(coords);
     }
     return result;
 }
 
-void RewardsContract::get_non_signers(
-        std::unordered_set<bls_public_key> bls_public_keys,
-        std::function<void(std::optional<NonSigners>)> callback) {
-
-    all_service_node_ids(
-            std::nullopt,
-            [callback = std::move(callback),
-             bls_pks = std::move(bls_public_keys)](std::optional<ServiceNodeIDs> snids) mutable {
-                if (!snids) {
-                    log::warning(logcat, "fetching all SN ids failed!");
-                    callback(std::nullopt);
-                    return;
+void RewardsContract::all_service_node_ids_v2(
+        std::optional<uint64_t> height,
+        std::function<void(std::optional<ServiceNodeIDsV2>, bool unsupported)> callback) {
+    provider.callReadFunctionAsync(
+            contract_address,
+            "0x{:x}"_format(contract::call::ServiceNodeRewards_allServiceNodeIDsV2),
+            [callback = std::move(callback)](ethyl::Provider::json_response response) {
+                if (auto* error = std::get_if<ethyl::Provider::JsonRpcError>(&response)) {
+                    bool reverted = error->is_execution_reverted();
+                    log::warning(logcat, "allServiceNodeIDsV2 request failed: {}", error->message);
+                    return callback(std::nullopt, reverted);
                 }
-                auto ns = std::make_optional<NonSigners>();
-                for (const auto& [id, pk] : *snids) {
-                    if (!bls_pks.erase(pk))
-                        ns->missing_ids.push_back(id);
+                auto* result = std::get_if<nlohmann::json>(&response);
+                if (!result || !result->is_string()) {
+                    log::warning(logcat, "No valid allServiceNodeIDsV2 response");
+                    return callback(std::nullopt, false);
                 }
-                ns->unwanted = std::move(bls_pks);
-
-                log::debug(
-                        logcat,
-                        "Found {} missing signers ({}), {} extra signers",
-                        ns->missing_ids.size(),
-                        fmt::join(ns->missing_ids, ","),
-                        ns->unwanted.size());
-                if (!ns->unwanted.empty())
-                    log::trace(logcat, "Extra signers:\n- {}", fmt::join(ns->unwanted, "\n- "));
-
-                callback(std::move(ns));
-            });
+                try {
+                    callback(parse_all_service_node_ids_v2(result->get<std::string_view>()), false);
+                } catch (const std::exception& e) {
+                    log::warning(
+                            logcat, "Failed to parse allServiceNodeIDsV2 response: {}", e.what());
+                    callback(std::nullopt, false);
+                }
+            },
+            height ? "0x{:x}"_format(*height) : "latest");
 }
 
 }  // namespace eth

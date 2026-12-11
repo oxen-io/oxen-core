@@ -2572,6 +2572,106 @@ struct BLS_REWARDS_REQUEST : PUBLIC {
     } request;
 };
 
+/// RPC: service_node/bls381_rewards_request
+///
+/// Asks the service nodes to sign, with their BLS12-381 keys, the lifetime rewards of an address,
+/// and returns the aggregate signature in the form that the rewards contract's BLS12-381
+/// `updateRewardsBalance` takes.  This signs the *lifetime earnings* of the address, not the
+/// payable amount: the contract tracks how much has already been paid, and pays the difference.
+///
+/// The registered service nodes that have a BLS12-381 key recorded from the contract are asked,
+/// and each signature is verified under that key.  The signatures are then matched with the
+/// contract's node list (from its `allServiceNodeIDsV2()`): a contract node counts as a signer only
+/// if the node with its Ed25519 pubkey signed and the key the signature was verified under is the
+/// contract's key for it.  Signatures from any other node are left out of the aggregate.
+///
+/// This works whether or not the contract's switch to BLS12-381 has been confirmed (before the
+/// switch it shows whether the keys loaded into the contract give a signature that the contract
+/// would accept), but needs a contract with `allServiceNodeIDsV2()`, and an oxend with its own L2
+/// provider.
+///
+/// Inputs:
+///
+/// - `address` -- the address whose lifetime rewards to sign.
+/// - `height` -- the block height of the rewards, or, if 0 or negative, a height relative to the
+///   current top block (as known by *this* node): 0 is the top block, -1 the block before it.  The
+///   default is -1, which is recommended because a node that has not yet received the newest block
+///   cannot sign its rewards.  Nodes keep the rewards of only the most recent few blocks.
+///
+/// Outputs:
+///
+/// - `status` -- generic RPC error code; "OK" means the request was successful.
+/// - `address` -- the address whose rewards were signed.
+/// - `amount` -- the lifetime rewards of the address, in atomic SESH.
+/// - `height` -- the block height of the rewards.
+/// - `message` -- the bytes that the nodes signed: the L2 chain ID (32 bytes, big-endian), the
+///   rewards contract address (20 bytes), the address (20 bytes) and the amount (32 bytes,
+///   big-endian).
+/// - `signature` -- the aggregate BLS12-381 signature, as the 192 bytes of its uncompressed
+///   coordinates (X.c1, X.c0, Y.c1, Y.c0, 48 bytes each), which is the `blsSignature` argument of
+///   `updateRewardsBalance`.
+/// - `aggregate_pubkey` -- the aggregate of the signers' BLS12-381 keys, as the 96 bytes of its
+///   uncompressed coordinates (X, Y).  The contract does not take it: it is the contract's
+///   `bls381AggregatePubkey()` less the keys of the non-signers, and can be checked against that.
+/// - `non_signer_indices` -- the contract IDs of the nodes that did not sign, which is the `ids`
+///   argument of `updateRewardsBalance`.
+///
+/// Binary values are hex for a JSON request, and bytes for a bt-encoded one.
+struct BLS381_REWARDS_REQUEST : PUBLIC {
+    static constexpr auto names() { return NAMES("bls381_rewards_request"); }
+
+    struct request_parameters {
+        eth::address address;
+        int64_t height = -1;
+    } request;
+};
+
+/// RPC: service_node/bls381_exit_request
+///
+/// Asks the service nodes to sign, with their BLS12-381 keys, the exit or the liquidation of a node
+/// from the rewards contract, and returns the aggregate signature in the form that the contract's
+/// BLS12-381 `exitBLSPublicKeyWithSignature` and `liquidateBLSPublicKeyWithSignature` take.  The
+/// nodes are asked, and their signatures matched with the contract, as for
+/// `bls381_rewards_request`, and the same requirements apply.
+///
+/// Each node only signs if, by its own state, the node to remove is removable (for an exit) or
+/// liquidatable (for a liquidation): it is in the recently removed list (and, for a liquidation,
+/// past its liquidation height), or it is in the contract (as its L2 tracker last fetched the
+/// contract's node list) but neither registered nor the subject of a pending registration.
+///
+/// Inputs:
+///
+/// - `pubkey` -- the Ed25519 service node pubkey of the node to remove.
+/// - `liquidate` -- required: true for a liquidation, false for an exit.  An exit is available to
+///   a node that has left the network; a liquidation pays the wallet that submits it a share of
+///   the operator's stake, and is only available once the node may be liquidated.
+///
+/// Outputs:
+///
+/// - `status` -- generic RPC error code; "OK" means the request was successful.
+/// - `pubkey` -- the Ed25519 service node pubkey of the node to remove.
+/// - `timestamp` -- the unix time in the signed message, which the contract checks has not
+///   expired.
+/// - `message` -- the bytes that the nodes signed: the L2 chain ID (32 bytes, big-endian), the
+///   rewards contract address (20 bytes), the pubkey (32 bytes) and the timestamp (32 bytes,
+///   big-endian).
+/// - `signature` -- the aggregate BLS12-381 signature, as the 192 bytes of its uncompressed
+///   coordinates (X.c1, X.c0, Y.c1, Y.c0, 48 bytes each), which is the `blsSignature` argument.
+/// - `aggregate_pubkey` -- the aggregate of the signers' BLS12-381 keys, as the 96 bytes of its
+///   uncompressed coordinates (X, Y); see `bls381_rewards_request`.
+/// - `non_signer_indices` -- the contract IDs of the nodes that did not sign, which is the `ids`
+///   argument.
+///
+/// Binary values are hex for a JSON request, and bytes for a bt-encoded one.
+struct BLS381_EXIT_REQUEST : PUBLIC {
+    static constexpr auto names() { return NAMES("bls381_exit_request"); }
+
+    struct request_parameters {
+        crypto::public_key pubkey;
+        bool liquidate;
+    } request;
+};
+
 /// RPC: service_node/bls_exit_liquidation_request
 ///
 /// Sends a request out for all nodes to sign a BLS signature that the node with the requested bls
@@ -3134,6 +3234,8 @@ using core_rpc_types = tools::type_list<
         BLS_REWARDS_REQUEST,
         BLS_EXIT_LIQUIDATION_LIST,
         BLS_EXIT_LIQUIDATION_REQUEST,
+        BLS381_REWARDS_REQUEST,
+        BLS381_EXIT_REQUEST,
         CONTRACT_REGISTRATION,
         GET_SERVICE_NODE_REGISTRATION_CMD,
         GET_SERVICE_NODE_REGISTRATION_CMD_RAW,

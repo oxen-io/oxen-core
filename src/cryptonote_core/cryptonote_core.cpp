@@ -2983,6 +2983,23 @@ void core::bls_exit_liquidation_request(
             std::move(callback));
 }
 //-----------------------------------------------------------------------------------------------
+void core::bls381_rewards_request(
+        const eth::address& address,
+        uint64_t height,
+        std::function<void(std::shared_ptr<const eth::bls381_rewards_response>)> callback) {
+    m_bls_aggregator->bls381_rewards_request(address, height, std::move(callback));
+}
+//-----------------------------------------------------------------------------------------------
+void core::bls381_exit_request(
+        const crypto::public_key& pubkey,
+        bool liquidate,
+        std::function<void(std::shared_ptr<const eth::bls381_exit_response>)> callback) {
+    m_bls_aggregator->bls381_exit_request(
+            pubkey,
+            liquidate ? eth::bls_exit_type::liquidate : eth::bls_exit_type::normal,
+            std::move(callback));
+}
+//-----------------------------------------------------------------------------------------------
 eth::bls_registration_response core::bls_registration(const eth::address& address) const {
     const auto& keys = get_service_keys();
     auto resp = m_bls_aggregator->registration(address, keys.pub);

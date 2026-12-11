@@ -603,6 +603,17 @@ class core final {
             std::function<void(std::shared_ptr<const eth::bls_exit_liquidation_response>)>
                     callback);
 
+    // The BLS12-381 counterparts of bls_rewards_request and bls_exit_liquidation_request: see
+    // eth::bls_aggregator.
+    void bls381_rewards_request(
+            const eth::address& address,
+            uint64_t height,
+            std::function<void(std::shared_ptr<const eth::bls381_rewards_response>)> callback);
+    void bls381_exit_request(
+            const crypto::public_key& pubkey,
+            bool liquidate,
+            std::function<void(std::shared_ptr<const eth::bls381_exit_response>)> callback);
+
     eth::bls_registration_response bls_registration(const eth::address& ethereum_address) const;
 
     /**

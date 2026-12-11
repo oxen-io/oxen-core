@@ -735,10 +735,9 @@ void L2Tracker::update_purge_list(bool curr_height_fallback) {
                             throw std::invalid_argument{
                                     "expected a string, got: {}"_format(result->dump())};
                         auto& ed25519 = in_contract_ed25519.emplace();
-                        for (const auto& [id, pubkey] :
-                             RewardsContract::parse_all_service_node_ids_v2(
+                        for (const auto& node : RewardsContract::parse_all_service_node_ids_v2(
                                      result->get<std::string_view>()))
-                            ed25519.insert(pubkey);
+                            ed25519.insert(node.ed25519_pubkey);
                     } catch (const std::exception& e) {
                         log::warning(
                                 logcat,
@@ -1004,12 +1003,12 @@ uint64_t L2Tracker::get_safe_height() const {
                  : state.latest_height - config.L2_TRACKER_SAFE_BLOCKS;
 }
 
-void L2Tracker::get_non_signers(
-        std::unordered_set<bls_public_key> bls_public_keys,
-        std::function<void(std::optional<NonSigners>)> callback) {
+void L2Tracker::get_all_service_node_ids_v2(
+        std::optional<uint64_t> height,
+        std::function<void(std::optional<ServiceNodeIDsV2>, bool)> callback) {
     if (!rewards_contract)
-        throw std::runtime_error{"Cannot retrieve non-signers without an L2 provider"};
-    rewards_contract->get_non_signers(std::move(bls_public_keys), std::move(callback));
+        throw std::runtime_error{"Cannot retrieve all service nodes without an L2 provider"};
+    rewards_contract->all_service_node_ids_v2(height, std::move(callback));
 }
 
 void L2Tracker::get_all_service_node_ids(

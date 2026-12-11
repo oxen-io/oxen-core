@@ -138,6 +138,15 @@ void set_bls381_pubkey_fields(
         const eth::bls381_public_key& recorded_pubkey,
         const eth::bls381_public_key& proof_pubkey);
 
+// Sets the fields of a BLS12-381 signing response that carry the signature: `message` (the signed
+// bytes), `aggregate_pubkey` and `signature` (each as its uncompressed coordinates, the form the
+// rewards contract takes) and `non_signer_indices`.
+void set_signature_fields(
+        nlohmann::json& response,
+        tools::json_binary_proxy& response_hex,
+        const std::vector<uint8_t>& message,
+        const eth::contract_signature<eth::bls381_scheme>& sig);
+
 class core_rpc_server {
   public:
     core_rpc_server(core& cr, nodetool::node_server& p2p);
@@ -216,6 +225,10 @@ class core_rpc_server {
             BLS_EXIT_LIQUIDATION_REQUEST& rpc,
             rpc_context context,
             std::shared_ptr<responder> keepalive);
+    void invoke(
+            BLS381_REWARDS_REQUEST& rpc, rpc_context context, std::shared_ptr<responder> keepalive);
+    void invoke(
+            BLS381_EXIT_REQUEST& rpc, rpc_context context, std::shared_ptr<responder> keepalive);
     void invoke(CONTRACT_REGISTRATION& rpc, rpc_context context);
     void invoke(RELAY_TX& relay_tx, rpc_context context);
     void invoke(GET_BLOCK_HEADERS_RANGE& get_block_headers_range, rpc_context context);

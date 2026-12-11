@@ -290,7 +290,7 @@ class L2Tracker {
 
     // Returns true if this L2Tracker is in oxend-proxied mode, in which case L2 state from events
     // is dictated by the configured proxy, and active requests (get_all_service_node_ids() and
-    // get_non_signers()) are not available.
+    // get_all_service_node_ids_v2()) are not available.
     bool proxied() const { return !provider; }
 
     // Numbers of states we track behind the current L2 height before discarding them.  The default
@@ -371,27 +371,6 @@ class L2Tracker {
     // Returns the age of the last successful height response we got from an L2 RPC provider.
     std::optional<std::chrono::nanoseconds> latest_height_age() const;
 
-    // Performs an asynchronous request to the current L2 contract to retrieve the current list of
-    // BLS pubkeys, and returns a NonSigners struct containing the numeric contract
-    // IDs of any contract pubkeys that are not in the `[begin..end)` input range, and any rejected
-    // pubkeys that are not in the contract and should be remove before submission to the contract.
-    //
-    // This method returns immediately: when the data is returned from the contract the given
-    // callback is invoked with the result.
-    //
-    // Invokes with nullopt on failure.
-    void get_non_signers(
-            std::unordered_set<bls_public_key> bls_public_keys,
-            std::function<void(std::optional<NonSigners>)> callback);
-
-    // Versions of the above that take a pubkey range and construct the unordered_set on the fly
-    template <std::ranges::input_range R>
-        requires std::same_as<const std::ranges::range_reference_t<R>, const bls_public_key&>
-    void get_non_signers(R&& r, std::function<void(std::optional<NonSigners>)> callback) {
-        return get_non_signers(
-                std::unordered_set<bls_public_key>{r.begin(), r.end()}, std::move(callback));
-    }
-
     // Initiates an asynchronous request for all current L2 contract numeric IDs and pubkeys of
     // contract service nodes at the given height (current height if nullopt).  This method returns
     // immediately, with a followup call passing the result to given lambda (likely from a different
@@ -400,6 +379,13 @@ class L2Tracker {
     void get_all_service_node_ids(
             std::optional<uint64_t> height,
             std::function<void(std::optional<ServiceNodeIDs>)> callback);
+
+    // The same as the above, for the contract's `allServiceNodeIDsV2()` (which gives each node's
+    // Ed25519 pubkey and BLS12-381 key); the callback's `unsupported` is true if the contract does
+    // not have that call (see RewardsContract::all_service_node_ids_v2).
+    void get_all_service_node_ids_v2(
+            std::optional<uint64_t> height,
+            std::function<void(std::optional<ServiceNodeIDsV2> nodes, bool unsupported)> callback);
 
     // Returns true if the given pubkey is in the L2 contract, as of the last contract list update,
     // false if not in the list.  (This method does not make a new L2 provider request).  Returns

@@ -2673,73 +2673,122 @@ void core_rpc_server::invoke(
     get_service_node_blacklisted_key_images.response["blacklist"] = blacklist;
 }
 
-// Completes a BLS signing RPC with the aggregated signature, once the contract has said which
-// nodes didn't sign.  The responder's error is set from the start (see preset_bls_error): this
-// replaces it with a more specific one on a known failure, and clears it only once the response is
-// complete, so that no other way of not getting there can send an empty result.
-void set_contract_signature(
+// Fetches the rewards contract's node list in the form that match_contract takes for scheme S, then
+// calls `got` with it, or `failed` with the error to send.
+static void fetch_contract_nodes(
+        eth::L2Tracker& l2_tracker,
+        eth::bn254_scheme,
+        std::function<void(std::vector<eth::contract_node<eth::bn254_scheme>>)> got,
+        std::function<void(std::string)> failed) {
+    l2_tracker.get_all_service_node_ids(
+            std::nullopt,
+            [got = std::move(got),
+             failed = std::move(failed)](std::optional<eth::ServiceNodeIDs> ids) {
+                if (!ids)
+                    return failed("Failed to retrieve contract pubkey list");
+                std::vector<eth::contract_node<eth::bn254_scheme>> nodes;
+                nodes.reserve(ids->size());
+                for (const auto& [id, pubkey] : *ids)
+                    nodes.push_back({id, pubkey, pubkey});
+                got(std::move(nodes));
+            });
+}
+
+static void fetch_contract_nodes(
+        eth::L2Tracker& l2_tracker,
+        eth::bls381_scheme,
+        std::function<void(std::vector<eth::contract_node<eth::bls381_scheme>>)> got,
+        std::function<void(std::string)> failed) {
+    l2_tracker.get_all_service_node_ids_v2(
+            std::nullopt,
+            [got = std::move(got), failed = std::move(failed)](
+                    std::optional<eth::ServiceNodeIDsV2> ids, bool unsupported) {
+                if (unsupported)
+                    return failed(
+                            "The rewards contract does not support allServiceNodeIDsV2(): it has "
+                            "not been upgraded for BLS12-381 signatures");
+                if (!ids)
+                    return failed("Failed to retrieve contract pubkey list");
+                std::vector<eth::contract_node<eth::bls381_scheme>> nodes;
+                nodes.reserve(ids->size());
+                for (const auto& node : *ids)
+                    nodes.push_back({node.id, node.ed25519_pubkey, node.bls381_pubkey});
+                got(std::move(nodes));
+            });
+}
+
+// Sets the fields of a BN254 signing response that carry the signature.
+static void set_signature_fields(
         nlohmann::json& response,
         tools::json_binary_proxy& response_hex,
-        std::shared_ptr<const eth::bls_aggregate_signed> sig_ptr,
+        const std::vector<uint8_t>& message,
+        const eth::contract_signature<eth::bn254_scheme>& sig) {
+    response_hex["msg_to_sign"] =
+            std::string_view(reinterpret_cast<const char*>(message.data()), message.size());
+    response_hex["aggregate_pubkey"] = sig.aggregate_pubkey;
+    response_hex["signature"] = sig.signature;
+    response["non_signer_indices"] = sig.non_signer_ids;
+}
+
+void set_signature_fields(
+        nlohmann::json& response,
+        tools::json_binary_proxy& response_hex,
+        const std::vector<uint8_t>& message,
+        const eth::contract_signature<eth::bls381_scheme>& sig) {
+    response_hex["message"] =
+            std::string_view(reinterpret_cast<const char*>(message.data()), message.size());
+    response_hex["aggregate_pubkey"] = eth::bls381::uncompress(sig.aggregate_pubkey);
+    response_hex["signature"] = eth::bls381::uncompress(sig.signature);
+    response["non_signer_indices"] = sig.non_signer_ids;
+}
+
+// Completes a BLS signing RPC with the aggregated signature, once the contract's node list has said
+// which nodes didn't sign.  The responder's error is set from the start (see preset_bls_error):
+// this replaces it with a more specific one on a known failure, and clears it only once the
+// response is complete, so that no other way of not getting there can send an empty result.
+template <eth::bls_scheme S>
+static void set_contract_signature(
+        nlohmann::json& response,
+        tools::json_binary_proxy& response_hex,
+        std::shared_ptr<const eth::aggregate_signed<S>> sig_ptr,
         eth::L2Tracker& l2_tracker,
         std::shared_ptr<responder> responder,
         std::function<void()> success_cb) {
-    auto& sig = *sig_ptr;
-
-    if (!sig.signature) {
+    if (!sig_ptr->signature) {
         responder->error.emplace(
                 ERROR_BLS_SIG, "Failed to obtain a BLS signature from the network");
         return;
     }
 
     try {
-        l2_tracker.get_non_signers(
-                std::ranges::views::keys(sig.signatures),
+        fetch_contract_nodes(
+                l2_tracker,
+                S{},
                 [&response, &response_hex, sig_ptr, responder, success_cb = std::move(success_cb)](
-                        std::optional<eth::NonSigners> non_signers) {
-                    if (!non_signers) {
+                        std::vector<eth::contract_node<S>> nodes) {
+                    try {
+                        auto sig = eth::match_contract<S>(*sig_ptr, nodes);
+                        log::debug(
+                                logcat,
+                                "{} aggregate pubkey for the contract: {}, signature: {}, {} "
+                                "non-signers",
+                                S::name,
+                                sig.aggregate_pubkey,
+                                sig.signature,
+                                sig.non_signer_ids.size());
+                        response["status"] = STATUS_OK;
+                        set_signature_fields(response, response_hex, sig_ptr->message, sig);
+                    } catch (const std::exception& e) {
                         responder->error.emplace(
-                                ERROR_BLS_SIG, "Failed to retrieve contract pubkey list");
+                                ERROR_BLS_SIG,
+                                "Failed to match the signatures with the contract: {}"_format(
+                                        e.what()));
                         return;
                     }
-
-                    response["status"] = STATUS_OK;
-                    auto& sig = *sig_ptr;
-                    response_hex["msg_to_sign"] = std::string_view(
-                            reinterpret_cast<const char*>(sig.msg_to_sign.data()),
-                            sig.msg_to_sign.size());
-
-                    if (const auto& unwanted = non_signers->unwanted; !unwanted.empty()) {
-                        log::debug(
-                                logcat,
-                                "Found {} unwanted BLS signatures from non-contract pubkeys; "
-                                "de-aggregating them",
-                                unwanted.size());
-                        eth::pubkey_aggregator pk_agg;
-                        eth::signature_aggregator sig_agg;
-                        pk_agg.add(sig.aggregate_pubkey);
-                        sig_agg.add(sig.signature);
-                        for (auto& remove_pk : unwanted) {
-                            pk_agg.subtract(remove_pk);
-                            sig_agg.subtract(sig.signatures.at(remove_pk));
-                        }
-                        auto final_pk = pk_agg.get();
-                        auto final_sig = sig_agg.get();
-                        response_hex["aggregate_pubkey"] = final_pk;
-                        response_hex["signature"] = final_sig;
-                        log::debug(
-                                logcat,
-                                "Final BLS aggregate pubkey: {}, signature: {}",
-                                final_pk,
-                                final_sig);
-                    } else {
-                        response_hex["aggregate_pubkey"] = sig.aggregate_pubkey;
-                        response_hex["signature"] = sig.signature;
-                    }
-                    response["non_signer_indices"] = std::move(non_signers->missing_ids);
                     success_cb();
                     responder->error.reset();
-                });
+                },
+                [responder](std::string error) { responder->error.emplace(ERROR_BLS_SIG, error); });
     } catch (const std::exception& e) {
         responder->error.emplace(
                 ERROR_BLS_SIG, "Failed to retrieve contract pubkey list: {}"_format(e.what()));
@@ -2777,7 +2826,7 @@ void core_rpc_server::invoke(
                 [&rpc, keepalive = std::move(keepalive), &l2 = m_core.l2_tracker()](
                         std::shared_ptr<const eth::bls_rewards_response> response_ptr) mutable {
                     auto& response = *response_ptr;
-                    set_contract_signature(
+                    set_contract_signature<eth::bn254_scheme>(
                             rpc.response,
                             rpc.response_hex,
                             std::move(response_ptr),
@@ -2835,7 +2884,7 @@ void core_rpc_server::invoke(
                         std::shared_ptr<const eth::bls_exit_liquidation_response>
                                 response_ptr) mutable {
                     auto& response = *response_ptr;
-                    set_contract_signature(
+                    set_contract_signature<eth::bn254_scheme>(
                             rpc.response,
                             rpc.response_hex,
                             std::move(response_ptr),
@@ -2843,7 +2892,67 @@ void core_rpc_server::invoke(
                             std::move(keepalive),
                             [&rpc, &response] {
                                 rpc.response["timestamp"] = response.timestamp;
-                                rpc.response_hex["bls_pubkey"] = response.remove_pubkey;
+                                rpc.response_hex["bls_pubkey"] = response.subject;
+                            });
+                });
+    } catch (const std::exception& e) {
+        throw rpc_error{ERROR_BLS_SIG, e.what()};
+    }
+}
+//------------------------------------------------------------------------------------------------------------------------------
+void core_rpc_server::invoke(
+        BLS381_REWARDS_REQUEST& rpc, rpc_context, std::shared_ptr<responder> keepalive) {
+    require_l2_provider(m_core);
+    preset_bls_error(*keepalive);
+
+    try {
+        if (rpc.request.height <= 0)
+            rpc.request.height += m_core.blockchain.get_current_blockchain_height() - 1;
+
+        m_core.bls381_rewards_request(
+                rpc.request.address,
+                static_cast<uint64_t>(rpc.request.height),
+                [&rpc, keepalive = std::move(keepalive), &l2 = m_core.l2_tracker()](
+                        std::shared_ptr<const eth::bls381_rewards_response> response_ptr) mutable {
+                    auto& response = *response_ptr;
+                    set_contract_signature<eth::bls381_scheme>(
+                            rpc.response,
+                            rpc.response_hex,
+                            std::move(response_ptr),
+                            l2,
+                            std::move(keepalive),
+                            [&rpc, &response] {
+                                rpc.response["address"] = "{}"_format(response.addr);
+                                rpc.response["amount"] = response.amount;
+                                rpc.response["height"] = response.height;
+                            });
+                });
+    } catch (const std::exception& e) {
+        throw rpc_error{ERROR_BLS_SIG, e.what()};
+    }
+}
+//------------------------------------------------------------------------------------------------------------------------------
+void core_rpc_server::invoke(
+        BLS381_EXIT_REQUEST& rpc, rpc_context, std::shared_ptr<responder> keepalive) {
+    require_l2_provider(m_core);
+    preset_bls_error(*keepalive);
+
+    try {
+        m_core.bls381_exit_request(
+                rpc.request.pubkey,
+                rpc.request.liquidate,
+                [&rpc, keepalive = std::move(keepalive), &l2 = m_core.l2_tracker()](
+                        std::shared_ptr<const eth::bls381_exit_response> response_ptr) mutable {
+                    auto& response = *response_ptr;
+                    set_contract_signature<eth::bls381_scheme>(
+                            rpc.response,
+                            rpc.response_hex,
+                            std::move(response_ptr),
+                            l2,
+                            std::move(keepalive),
+                            [&rpc, &response] {
+                                rpc.response_hex["pubkey"] = response.subject;
+                                rpc.response["timestamp"] = response.timestamp;
                             });
                 });
     } catch (const std::exception& e) {
