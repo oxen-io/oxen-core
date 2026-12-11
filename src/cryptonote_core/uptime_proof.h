@@ -40,6 +40,8 @@ class Proof {
     // signatures inside its serialized dict.
     crypto::ed25519_signature sig_ed25519{};
 
+    // The node's BN254 pubkey, which proofs carry until the rewards contract has switched to
+    // BLS12-381 keys (see service_node_list::bls381_active), and is null in a proof after that.
     eth::bls_public_key pubkey_bls{};
 
     // The service node's BLS12-381 pubkey, or null for a proof that did not include one (which only
@@ -77,7 +79,12 @@ class Proof {
     std::string serialized_proof;
 
     Proof() = default;
+
+    // Builds and signs this node's proof.  `bls381_active` is true once the rewards contract's
+    // switch to BLS12-381 keys has been confirmed, after which the proof no longer carries the
+    // BN254 pubkey and its proof of possession.
     Proof(cryptonote::hf hardfork,
+          bool bls381_active,
           cryptonote::network_type nettype,
           oxen::quic::ipv4 sn_public_ip,
           uint16_t sn_storage_https_port,
@@ -92,8 +99,12 @@ class Proof {
     // Deserializes a proof received from the network and verifies its signatures against the
     // pubkeys that the proof contains.  `hardfork` is the hard fork in effect for the proof being
     // received, which decides which signatures the proof must carry (see feature::PROOF_BLS381).
-    // Throws if the proof cannot be parsed or does not carry valid signatures.
+    // `bls381_active` is true once the rewards contract's switch to BLS12-381 keys has been
+    // confirmed: the BN254 pubkey and proof of possession ("bk" and "bp") are then not allowed in
+    // the proof, and before that they are required.  Throws if the proof cannot be parsed, does not
+    // carry valid signatures, or does not follow those rules.
     Proof(cryptonote::hf hardfork,
+          bool bls381_active,
           cryptonote::network_type nettype,
           const cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request& req);
 
@@ -103,7 +114,9 @@ class Proof {
 
   private:
     std::string bt_encode_uptime_proof(
-            cryptonote::network_type nettype, const service_nodes::service_node_keys& keys) const;
+            bool bls381_active,
+            cryptonote::network_type nettype,
+            const service_nodes::service_node_keys& keys) const;
 };
 
 }  // namespace uptime_proof

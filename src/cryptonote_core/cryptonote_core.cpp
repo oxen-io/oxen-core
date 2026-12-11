@@ -1295,6 +1295,11 @@ bool core::init_service_keys() {
     crypto_sign_ed25519_sk_to_curve25519(keys.key_x25519.data(), keys.key_ed25519.data());
 
     // BLS pubkey, used by service nodes when interacting with the Ethereum smart contract
+    //
+    // TODO: the BN254 key is unused once the rewards contract has switched to BLS12-381 on every
+    // network; at that point this key file, and the BN254 key and signature in uptime proofs, can
+    // be removed.  Until then it is created and loaded as before, because when the keys are loaded
+    // oxend does not yet know whether the switch has happened.
     if (m_service_node && !init_key(
                                   m_config_folder / "key_bls",
                                   keys.key_bls,
@@ -2434,6 +2439,7 @@ bool core::handle_uptime_proof(
         // height -1 or would use new rules 1 block too early
         proof = std::make_unique<uptime_proof::Proof>(
                 get_network_version(m_nettype, blockchain.get_current_blockchain_height() - 1),
+                service_node_list.bls381_active(),
                 m_nettype,
                 req);
         if (m_keep_uptime_proofs)

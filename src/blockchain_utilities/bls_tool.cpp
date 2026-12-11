@@ -1,4 +1,5 @@
 #include <fmt/format.h>
+#include <oxenc/bt_serialize.h>
 #include <oxenc/hex.h>
 
 #include <list>
@@ -125,7 +126,9 @@ std::string verify_proof_line(cryptonote::network_type nettype, std::string_view
     namespace feature = cryptonote::feature;
     const auto hardfork =
             req.ed_sig.empty() ? feature::PROOF_BLS381 : cryptonote::hf_prev(feature::PROOF_BLS381);
-    uptime_proof::Proof proof{hardfork, nettype, req};
+    // A proof from after the rewards contract's switch to BLS12-381 keys has no BN254 key.
+    const bool bls381_active = !oxenc::bt_dict_consumer{req.proof}.skip_until("bk");
+    uptime_proof::Proof proof{hardfork, bls381_active, nettype, req};
 
     if (!proof.pubkey_bls381)
         throw std::runtime_error{"the proof carries no BLS12-381 pubkey"};

@@ -484,6 +484,16 @@ struct service_node_info  // registration information
     }
 };
 
+// Returns why the keys in an uptime proof do not match those of the registered node it is from, or
+// nullopt if they match.  From HF23 the proof's BN254 key must be the registration's, as long as
+// proofs carry one (that is, until `bls381_active`); and once the node has a recorded BLS12-381
+// key, the proof's BLS12-381 key must be that key.
+std::optional<std::string> proof_key_mismatch(
+        const uptime_proof::Proof& proof,
+        const service_node_info& info,
+        cryptonote::hf hf_version,
+        bool bls381_active);
+
 struct service_node_address {
     crypto::public_key sn_pubkey;
     eth::bls_public_key bls_pubkey;

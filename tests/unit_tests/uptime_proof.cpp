@@ -1,8 +1,11 @@
 #include "cryptonote_core/uptime_proof.h"
 
 #include <gtest/gtest.h>
+#include <oxenc/bt_serialize.h>
+#include <oxenc/bt_value.h>
 #include <sodium/crypto_sign.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -52,9 +55,13 @@ service_nodes::service_node_keys make_keys() {
 }
 
 uptime_proof::Proof make_proof(
-        hf hardfork, const service_nodes::service_node_keys& keys, network_type net) {
+        hf hardfork,
+        const service_nodes::service_node_keys& keys,
+        network_type net,
+        bool bls381_active = false) {
     return uptime_proof::Proof{
             hardfork,
+            bls381_active,
             net,
             oxen::quic::ipv4{"203.0.113.7"},
             22021,
@@ -175,9 +182,13 @@ request make_request(hf hardfork, std::string proof, const service_nodes::servic
     return req;
 }
 
-bool accepted(hf hardfork, const request& req, network_type net = network_type::TESTNET) {
+bool accepted(
+        hf hardfork,
+        const request& req,
+        network_type net = network_type::TESTNET,
+        bool bls381_active = false) {
     try {
-        uptime_proof::Proof{hardfork, net, req};
+        uptime_proof::Proof{hardfork, bls381_active, net, req};
         return true;
     } catch (const std::exception&) {
         return false;
@@ -212,7 +223,7 @@ TEST_F(UptimeProof, round_trip) {
                 EXPECT_FALSE(sent.sig_ed25519);
             }
 
-            uptime_proof::Proof received{hardfork, net, req};
+            uptime_proof::Proof received{hardfork, false, net, req};
             EXPECT_TRUE(received == sent);
             EXPECT_EQ(received.pubkey_bls381, keys.pub_bls381);
             EXPECT_EQ(received.pubkey_ed25519, keys.pub_ed25519);
@@ -429,7 +440,7 @@ TEST_F(UptimeProof, old_style_proof) {
         without_outer.proof = old_style;
 
         if (hardfork < FROM_FORK) {
-            uptime_proof::Proof received{hardfork, network_type::TESTNET, with_outer};
+            uptime_proof::Proof received{hardfork, false, network_type::TESTNET, with_outer};
             EXPECT_FALSE(received.pubkey_bls381);
             EXPECT_EQ(received.pubkey_ed25519, keys.pub_ed25519);
             EXPECT_EQ(tools::view_guts(received.sig_ed25519), with_outer.ed_sig);
@@ -439,4 +450,73 @@ TEST_F(UptimeProof, old_style_proof) {
             EXPECT_FALSE(accepted(hardfork, without_outer));
         }
     }
+}
+
+namespace {
+std::vector<std::string> dict_keys(std::string_view proof) {
+    std::vector<std::string> result;
+    for (const auto& [key, value] : oxenc::bt_deserialize<oxenc::bt_dict>(proof))
+        result.push_back(key);
+    return result;
+}
+}  // namespace
+
+TEST_F(UptimeProof, bn254_fields_after_bls381_activation) {
+    for (auto hardfork : {BEFORE_FORK, FROM_FORK}) {
+        SCOPED_TRACE("hf{}"_format(static_cast<int>(hardfork)));
+        auto with_bn254 = make_proof(hardfork, keys, network_type::TESTNET).generate_request();
+        auto bn254_keys = dict_keys(with_bn254.proof);
+        EXPECT_NE(std::find(bn254_keys.begin(), bn254_keys.end(), "bk"), bn254_keys.end());
+        EXPECT_NE(std::find(bn254_keys.begin(), bn254_keys.end(), "bp"), bn254_keys.end());
+
+        // Once BLS12-381 is active, a node's proofs leave out the BN254 key and its proof of
+        // possession.
+        auto sent = make_proof(hardfork, keys, network_type::TESTNET, true);
+        auto without_bn254 = sent.generate_request();
+        auto active_keys = dict_keys(without_bn254.proof);
+        EXPECT_EQ(std::find(active_keys.begin(), active_keys.end(), "bk"), active_keys.end());
+        EXPECT_EQ(std::find(active_keys.begin(), active_keys.end(), "bp"), active_keys.end());
+        EXPECT_EQ(active_keys.size() + 2, bn254_keys.size());
+        EXPECT_FALSE(sent.pubkey_bls);
+        EXPECT_FALSE(sent.pop_bls);
+
+        uptime_proof::Proof received{hardfork, true, network_type::TESTNET, without_bn254};
+        EXPECT_TRUE(received == sent);
+        EXPECT_EQ(received.pubkey_bls381, keys.pub_bls381);
+
+        // Before the activation the BN254 fields are required; after it they are not allowed.
+        EXPECT_TRUE(accepted(hardfork, with_bn254, network_type::TESTNET, false));
+        EXPECT_FALSE(accepted(hardfork, without_bn254, network_type::TESTNET, false));
+        EXPECT_FALSE(accepted(hardfork, with_bn254, network_type::TESTNET, true));
+        EXPECT_TRUE(accepted(hardfork, without_bn254, network_type::TESTNET, true));
+    }
+}
+
+TEST_F(UptimeProof, key_mismatch) {
+    using service_nodes::proof_key_mismatch;
+    service_nodes::service_node_info info;
+    info.bls_public_key = keys.pub_bls;
+
+    auto proof = make_proof(FROM_FORK, keys, network_type::TESTNET);
+    auto other = make_proof(FROM_FORK, other_keys, network_type::TESTNET);
+    EXPECT_FALSE(proof_key_mismatch(proof, info, FROM_FORK, false));
+    EXPECT_TRUE(proof_key_mismatch(other, info, FROM_FORK, false));
+
+    // Before a BLS12-381 key is recorded, any is accepted (the other proof's only mismatch is its
+    // BN254 key, which is not checked once BLS12-381 is active).
+    EXPECT_FALSE(proof_key_mismatch(other, info, FROM_FORK, true));
+
+    // Once one is recorded, the proof must carry it.
+    info.bls381_public_key = keys.pub_bls381;
+    EXPECT_FALSE(proof_key_mismatch(proof, info, FROM_FORK, false));
+    info.bls381_public_key = other_keys.pub_bls381;
+    auto mismatch = proof_key_mismatch(proof, info, FROM_FORK, false);
+    ASSERT_TRUE(mismatch);
+    EXPECT_NE(mismatch->find("BLS12-381"), std::string::npos) << *mismatch;
+    EXPECT_TRUE(proof_key_mismatch(proof, info, FROM_FORK, true));
+
+    // After the activation the proof has no BN254 key, which must not count as a mismatch.
+    info.bls381_public_key = keys.pub_bls381;
+    auto active = make_proof(FROM_FORK, keys, network_type::TESTNET, true);
+    EXPECT_FALSE(proof_key_mismatch(active, info, FROM_FORK, true));
 }

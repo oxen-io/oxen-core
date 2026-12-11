@@ -6291,6 +6291,7 @@ uptime_proof::Proof service_node_list::generate_uptime_proof(
     const auto& keys = *m_service_node_keys;
     return uptime_proof::Proof{
             hardfork,
+            bls381_active(),
             blockchain.nettype(),
             public_ip,
             storage_https_port,
@@ -6382,6 +6383,28 @@ bool service_node_list::state_t::should_keep_info(
     return false;
 }
 
+std::optional<std::string> proof_key_mismatch(
+        const uptime_proof::Proof& proof,
+        const service_node_info& info,
+        hf hf_version,
+        bool bls381_active) {
+    // Through HF22 we were not actually enforcing that the BLS pubkey in the proof matched the SN's
+    // pubkey, and so a node using a different bls pubkey would still have its proofs accepted, but
+    // would send invalid BLS signatures for the contract.  Starting at HF23 such proofs are
+    // rejected, until proofs stop carrying the BN254 key.
+    if (!bls381_active && hf_version > hf::hf22_eth_fixup &&
+        proof.pubkey_bls != info.bls_public_key)
+        return "BLS pubkey does not match registration pubkey";
+
+    // A node whose BLS12-381 key is in the rewards contract must sign with that key, or its
+    // signatures would not count in the contract.  Before the key is recorded, any key is accepted.
+    if (info.bls381_public_key && proof.pubkey_bls381 != info.bls381_public_key)
+        return "BLS12-381 pubkey {} does not match the recorded pubkey {}"_format(
+                proof.pubkey_bls381, info.bls381_public_key);
+
+    return std::nullopt;
+}
+
 bool service_node_list::handle_uptime_proof(
         std::unique_ptr<uptime_proof::Proof> proof,
         bool& my_uptime_proof_confirmation,
@@ -6390,6 +6413,9 @@ bool service_node_list::handle_uptime_proof(
             blockchain.nettype(), blockchain.get_current_blockchain_height() - 1);
     auto& netconf = get_config(blockchain.nettype());
     auto now = std::chrono::system_clock::now();
+    // Once the rewards contract has switched to BLS12-381 keys, proofs no longer carry the BN254
+    // key and its proof of possession (see uptime_proof::Proof), so neither is checked.
+    const bool bls381 = bls381_active();
 
     if (!proof->pubkey_ed25519) {
         log::debug(logcat, "Rejecting uptime proof: ed25519 pubkey missing from proof");
@@ -6460,7 +6486,8 @@ bool service_node_list::handle_uptime_proof(
     // BLS pubkey and verification: these only get sent during the HF20 transition; for HF21+ the
     // data will be stored in the SN registration data itself. BLS verification is reenabled from
     // HF22 onwards to detect nodes with mismatching BLS keys from their initial registration.
-    if (vers.first == feature::ETH_TRANSITION || vers.first >= cryptonote::hf::hf22_eth_fixup) {
+    if (!bls381 &&
+        (vers.first == feature::ETH_TRANSITION || vers.first >= cryptonote::hf::hf22_eth_fixup)) {
         // BLS pubkey and signature verification
         if (!proof->pubkey_bls || !proof->pop_bls) {
             log::debug(
@@ -6550,18 +6577,9 @@ bool service_node_list::handle_uptime_proof(
         }
     }
 
-    if (vers.first > cryptonote::hf::hf22_eth_fixup) {
-        // Through HF22 we were not actually enforcing that the BLS pubkey in the proof matched the
-        // SN's pubkey, and so a node using a different bls pubkey would still have its proofs
-        // accepted, but would send invalid BLS signatures for the contract.  Starting at HF23 such
-        // proofs are rejected.
-        if (proof->pubkey_bls != it->second->bls_public_key) {
-            log::debug(
-                    logcat,
-                    "Rejecting uptime proof from {}: BLS pubkey does not match registration pubkey",
-                    proof->pubkey_ed25519);
-            return false;
-        }
+    if (auto mismatch = proof_key_mismatch(*proof, *it->second, vers.first, bls381)) {
+        log::debug(logcat, "Rejecting uptime proof from {}: {}", proof->pubkey_ed25519, *mismatch);
+        return false;
     }
 
     if (m_service_node_keys && proof->pubkey_ed25519 == m_service_node_keys->pub_ed25519) {

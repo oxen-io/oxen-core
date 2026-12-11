@@ -23,6 +23,7 @@ namespace feature = cryptonote::feature;
 // Constructor for the uptime proof, will take the service node keys as a param and sign
 Proof::Proof(
         hf hardfork,
+        bool bls381_active,
         cryptonote::network_type nettype,
         oxen::quic::ipv4 sn_public_ip,
         uint16_t sn_storage_https_port,
@@ -39,7 +40,7 @@ Proof::Proof(
         lokinet_version{lokinet_version},
         timestamp{static_cast<uint64_t>(time(nullptr))},
         pubkey_ed25519{keys.pub_ed25519},
-        pubkey_bls{keys.pub_bls},
+        pubkey_bls{bls381_active ? eth::bls_public_key{} : keys.pub_bls},
         pubkey_bls381{keys.pub_bls381},
         l2_height{l2_height},
         public_ip{sn_public_ip},
@@ -48,8 +49,9 @@ Proof::Proof(
         qnet_port{quorumnet_port},
         version_tag(OXEN_VERSION_TAG) {
 
-    if (hardfork == feature::ETH_TRANSITION || nettype == cryptonote::network_type::LOCALDEV ||
-        hardfork >= hf::hf22_eth_fixup) {
+    if (!bls381_active &&
+        (hardfork == feature::ETH_TRANSITION || nettype == cryptonote::network_type::LOCALDEV ||
+         hardfork >= hf::hf22_eth_fixup)) {
 
         assert(keys.pub_bls);
         pop_bls = eth::sign(
@@ -59,7 +61,7 @@ Proof::Proof(
                 &crypto::null<eth::address>);
     }
 
-    serialized_proof = bt_encode_uptime_proof(nettype, keys);
+    serialized_proof = bt_encode_uptime_proof(bls381_active, nettype, keys);
 
     if (hardfork < feature::PROOF_BLS381) {
         auto hash = crypto::keccak(serialized_proof);
@@ -70,6 +72,7 @@ Proof::Proof(
 
 Proof::Proof(
         cryptonote::hf hardfork,
+        bool bls381_active,
         cryptonote::network_type nettype,
         const cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request& req) {
 
@@ -86,9 +89,16 @@ Proof::Proof(
     else if (hardfork >= feature::PROOF_BLS381)
         throw std::runtime_error{"BLS12-381 pubkey missing from proof"};
 
-    pubkey_bls =
-            tools::make_from_guts<eth::bls_public_key>(proof.require<std::string_view>("bk"sv));
-    pop_bls = tools::make_from_guts<eth::bls_signature>(proof.require<std::string_view>("bp"sv));
+    if (bls381_active) {
+        if (proof.skip_until("bk") || proof.skip_until("bp"))
+            throw std::runtime_error{
+                    "BN254 pubkey or signature in a proof after the switch to BLS12-381 keys"};
+    } else {
+        pubkey_bls =
+                tools::make_from_guts<eth::bls_public_key>(proof.require<std::string_view>("bk"sv));
+        pop_bls =
+                tools::make_from_guts<eth::bls_signature>(proof.require<std::string_view>("bp"sv));
+    }
 
     if (nettype != cryptonote::network_type::MAINNET) {
         if (proof.skip_until("gh")) {
@@ -196,7 +206,9 @@ bool Proof::contact_info_changed(const Proof& other) const {
 }
 
 std::string Proof::bt_encode_uptime_proof(
-        cryptonote::network_type nettype, const service_nodes::service_node_keys& keys) const {
+        bool bls381_active,
+        cryptonote::network_type nettype,
+        const service_nodes::service_node_keys& keys) const {
     // NOTE: New fields can be added to the encoded proof without a hard fork, because receivers
     // ignore fields that they don't know about.  A new field's key must sort before "~", so that
     // both of the signatures appended at the end cover it; only further signatures belong after
@@ -206,8 +218,10 @@ std::string Proof::bt_encode_uptime_proof(
     oxenc::bt_dict_producer proof;
 
     proof.append("B", tools::view_guts(pubkey_bls381));
-    proof.append("bk", tools::view_guts(pubkey_bls));
-    proof.append("bp", tools::view_guts(pop_bls));
+    if (!bls381_active) {
+        proof.append("bk", tools::view_guts(pubkey_bls));
+        proof.append("bp", tools::view_guts(pop_bls));
+    }
     if (nettype != cryptonote::network_type::MAINNET)
         proof.append("gh", version_tag);
     proof.append("ip", public_ip.to_string());
