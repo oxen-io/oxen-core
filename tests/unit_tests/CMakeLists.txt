@@ -39,6 +39,7 @@ add_executable(unit_tests
   bls.cpp
   bls381.cpp
   bls381_registration.cpp
+  bls381_signing.cpp
   bulletproofs.cpp
   chacha.cpp
   checkpoints.cpp

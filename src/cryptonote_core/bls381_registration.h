@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "bls/bls381.h"
+#include "bls/bls381_signing.h"
 #include "crypto/crypto.h"
 #include "crypto/eth.h"
 #include "cryptonote_config.h"
@@ -26,22 +27,17 @@ namespace bls381_registration {
 inline constexpr std::string_view DST =
         "SessionSN-Registration-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 
-/// The size of the chain id in the proof of possession message, which is a big-endian integer of
-/// the size of the contract's uint256.
-inline constexpr size_t CHAIN_ID_SIZE = 32;
-
 /// Holds the message that a registration's proof of possession signs.
 using pop_message = std::array<
         uint8_t,
-        CHAIN_ID_SIZE + sizeof(eth::address) + sizeof(eth::bls381::pubkey_coordinates) +
+        sizeof(bls381_signing::contract_prefix_t) + sizeof(eth::bls381::pubkey_coordinates) +
                 sizeof(eth::address) + sizeof(crypto::ed25519_public_key)>;
 
 /// Returns the message that a service node's BLS12-381 key signs, under the tag `DST`, as the
 /// proof of possession of that key in a registration with `nettype`'s rewards contract.  The
 /// message is the concatenation of:
-/// - the chain id of `nettype`'s L2 network (its ETHEREUM_CHAIN_ID) as a big-endian integer of
-///   CHAIN_ID_SIZE bytes;
-/// - the 20-byte address of `nettype`'s rewards contract (its ETHEREUM_REWARDS_CONTRACT);
+/// - the chain id of `nettype`'s L2 network and the address of its rewards contract, as
+///   bls381_signing::contract_prefix gives them;
 /// - the BLS12-381 public key as X || Y, as returned by eth::bls381::uncompress;
 /// - the 20-byte address of the operator;
 /// - the service node's 32-byte Ed25519 public key.

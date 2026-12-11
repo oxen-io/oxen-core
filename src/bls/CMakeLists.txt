@@ -41,7 +41,8 @@ target_link_libraries(bls_crypto
     sessiondep::gmp)
 
 oxen_add_library(bls_aggregator
-    bls_aggregator.cpp)
+    bls_aggregator.cpp
+    bls381_signing.cpp)
 
 target_link_libraries(bls_aggregator
     PUBLIC

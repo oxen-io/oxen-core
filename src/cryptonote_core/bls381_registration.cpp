@@ -2,9 +2,8 @@
 
 #include <sodium/crypto_sign_ed25519.h>
 
-#include "common/bigint.h"
+#include "bls/bls381_signing.h"
 #include "common/guts.h"
-#include "networks.h"
 #include "service_node_list.h"
 
 namespace bls381_registration {
@@ -14,13 +13,8 @@ pop_message make_pop_message(
         const eth::bls381::pubkey_coordinates& pubkey,
         const eth::address& operator_addr,
         const crypto::ed25519_public_key& sn_pubkey) {
-    const auto& config = get_config(nettype);
     return tools::concat_guts<uint8_t>(
-            tools::encode_integer_be<CHAIN_ID_SIZE>(config.ETHEREUM_CHAIN_ID),
-            tools::make_from_hex_guts<eth::address>(config.ETHEREUM_REWARDS_CONTRACT),
-            pubkey,
-            operator_addr,
-            sn_pubkey);
+            bls381_signing::contract_prefix(nettype), pubkey, operator_addr, sn_pubkey);
 }
 
 ed25519_v2_message make_ed25519_v2_message(

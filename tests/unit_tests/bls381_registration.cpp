@@ -143,7 +143,7 @@ TEST(BLS381Registration, sign) {
     EXPECT_FALSE(eth::bls381::verify(pop, keys.pub_bls381, other_sn_pubkey, REGISTRATION_DST));
 
     auto other_chain = msg;
-    auto testnet_chain_id = tools::encode_integer_be<bls381_registration::CHAIN_ID_SIZE>(
+    auto testnet_chain_id = tools::encode_integer_be<bls381_signing::INTEGER_SIZE>(
             get_config(network_type::TESTNET).ETHEREUM_CHAIN_ID);
     std::memcpy(other_chain.data(), testnet_chain_id.data(), testnet_chain_id.size());
     ASSERT_NE(other_chain, msg);
