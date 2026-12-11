@@ -615,6 +615,50 @@ ServiceNodeIDs RewardsContract::parse_all_service_node_ids(std::string_view call
     return result;
 }
 
+// Returns the length of the ABI-encoded dynamic array whose offset is `offset_word`, and the hex of
+// its elements, in the ABI-encoded call result `hex`.  Throws unless the result holds
+// `element_size` bytes for each element.
+static std::pair<uint64_t, std::string_view> abi_dynamic_array(
+        std::string_view hex, const u256& offset_word, size_t element_size) {
+    const uint64_t offset = tools::decode_integer_be(offset_word);
+    if (offset > hex.size() / 2)
+        throw std::invalid_argument{"array offset {} is past the end of the data"_format(offset)};
+    auto [len_word, elements] =
+            tools::split_hex_into<u256, std::string_view>(hex.substr(2 * offset));
+    const uint64_t len = tools::decode_integer_be(len_word);
+    if (len > elements.size() / (2 * element_size))
+        throw std::invalid_argument{"array of {} elements does not fit in the data"_format(len)};
+    return {len, elements.substr(0, 2 * len * element_size)};
+}
+
+ServiceNodeIDsV2 RewardsContract::parse_all_service_node_ids_v2(std::string_view call_result_hex) {
+    if (call_result_hex.starts_with("0x") || call_result_hex.starts_with("0X"))
+        call_result_hex.remove_prefix(2);
+
+    // The result is (uint64[] ids, uint256[] ed25519Pubkeys, bytes32[3][] bls381Pubkeys).
+    [[maybe_unused]] auto [ids_offset, ed_offset, bls_offset, arrays] =
+            tools::split_hex_into<u256, u256, u256, std::string_view>(call_result_hex);
+    auto [num_ids, ids_hex] = abi_dynamic_array(call_result_hex, ids_offset, ABI_WORD);
+    auto [num_ed, ed_hex] = abi_dynamic_array(call_result_hex, ed_offset, ABI_WORD);
+    auto [num_bls, bls_hex] = abi_dynamic_array(call_result_hex, bls_offset, ABI_BLS381_PUBKEY);
+    if (num_ed != num_ids || num_bls != num_ids)
+        throw std::invalid_argument{
+                "The numbers of ids ({}), Ed25519 pubkeys ({}) and BLS12-381 pubkeys ({}) "
+                "returned do not match"_format(num_ids, num_ed, num_bls)};
+
+    ServiceNodeIDsV2 result;
+    result.reserve(num_ids);
+    for (uint64_t i = 0; i < num_ids; i++) {
+        u256 id;
+        crypto::public_key pubkey;
+        std::tie(id, ids_hex) = tools::split_hex_into<u256, std::string_view>(ids_hex);
+        std::tie(pubkey, ed_hex) =
+                tools::split_hex_into<crypto::public_key, std::string_view>(ed_hex);
+        result.emplace_back(tools::decode_integer_be(id), pubkey);
+    }
+    return result;
+}
+
 void RewardsContract::get_non_signers(
         std::unordered_set<bls_public_key> bls_public_keys,
         std::function<void(std::optional<NonSigners>)> callback) {

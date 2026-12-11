@@ -14,7 +14,9 @@
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_core/ethereum_transactions.h"
 #include "l2_tracker/events.h"
+#include "l2_tracker/l2_tracker_proxy.h"
 #include "l2_tracker/rewards_contract.h"
+#include "serialization/binary_utils.h"
 
 using namespace std::literals;
 
@@ -417,4 +419,79 @@ TEST(l2_events, invalid_loaded_key_tx_rejected) {
         EXPECT_FALSE(eth::validate_event_tx(loaded.txtype, HF_BLS381, make_tx(loaded), &reason));
         EXPECT_NE(reason.find("invalid BLS12-381 pubkey"), std::string::npos) << reason;
     }
+}
+
+TEST(l2_events, parse_all_service_node_ids_v2) {
+    // The result of allServiceNodeIDsV2() for nodes 5 and 9, the second of which has no BLS12-381
+    // key (all zeros), encoded with eth_abi as the function is declared in ServiceNodeRewards.sol.
+    constexpr auto RESULT =
+            "0x"
+            "0000000000000000000000000000000000000000000000000000000000000060"
+            "00000000000000000000000000000000000000000000000000000000000000c0"
+            "0000000000000000000000000000000000000000000000000000000000000120"
+            "0000000000000000000000000000000000000000000000000000000000000002"
+            "0000000000000000000000000000000000000000000000000000000000000005"
+            "0000000000000000000000000000000000000000000000000000000000000009"
+            "0000000000000000000000000000000000000000000000000000000000000002"
+            "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+            "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
+            "0000000000000000000000000000000000000000000000000000000000000002"
+            "0491d1b0ecd9bb917989f0e74f0dea0422eac4a873e5e2644f368dffb9a6e20f"
+            "d6e10c1b77654d067c0618f6e5a7f79a17cd7061575d3e8034fcea62adaa1a3b"
+            "c38dca4b50e4c5c01d04dd78037c9cee914e17944ea99e7ad84278e5d49f36c4"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000000"sv;
+    eth::ServiceNodeIDsV2 expected{{5, SN_PUBKEY}, {9, SN_PUBKEY_2}};
+    EXPECT_EQ(eth::RewardsContract::parse_all_service_node_ids_v2(RESULT), expected);
+
+    // The data cut short of the last key.
+    EXPECT_THROW(
+            eth::RewardsContract::parse_all_service_node_ids_v2(RESULT.substr(0, RESULT.size() - 64)),
+            std::invalid_argument);
+}
+
+TEST(l2_events, proxy_state_serialization) {
+    eth::L2State state;
+    state.chain_id = CHAIN_ID;
+    state.rewards_contract = "0x1234";
+    state.latest_height = state.synced_height = 9000;
+    eth::event::BLS381Activated activated{8000};
+    activated.total_nodes = 3;
+    state.recent<eth::event::BLS381Activated>().add(eth::event::BLS381Activated{activated}, 8000);
+    eth::event::ServiceNodeExitV2 exit{8001};
+    exit.sn_pubkey = SN_PUBKEY;
+    state.recent<eth::event::ServiceNodeExitV2>().add(eth::event::ServiceNodeExitV2{exit}, 8001);
+
+    auto data = serialization::dump_binary(state);
+    eth::L2State loaded;
+    serialization::parse_binary(data, loaded);
+    EXPECT_TRUE(loaded.recent<eth::event::BLS381Activated>().contains(activated));
+    EXPECT_TRUE(loaded.recent<eth::event::ServiceNodeExitV2>().contains(exit));
+    EXPECT_FALSE(loaded.recent<eth::event::NewServiceNodeV3>().contains(
+            eth::event::NewServiceNodeV3{8000}));
+
+    // The state of a proxy that has not been upgraded is version 1, which lacks the new events.
+    data[0] = 1;
+    EXPECT_THROW(serialization::parse_binary(data, loaded), std::runtime_error);
+
+    eth::L2PurgeState purge;
+    purge.chain_id = CHAIN_ID;
+    purge.rewards_contract = "0x1234";
+    purge.latest_height = 9000;
+    EXPECT_FALSE(purge.has_node_list());
+    purge.in_contract.insert(sequence<eth::bls_public_key>(1));
+    EXPECT_TRUE(purge.has_node_list());
+    purge.in_contract_ed25519.emplace();
+    EXPECT_FALSE(purge.has_node_list());
+    purge.in_contract_ed25519->insert(SN_PUBKEY);
+    EXPECT_TRUE(purge.has_node_list());
+
+    auto purge_data = serialization::dump_binary(purge);
+    eth::L2PurgeState purge_loaded;
+    serialization::parse_binary(purge_data, purge_loaded);
+    EXPECT_EQ(purge_loaded.in_contract, purge.in_contract);
+    EXPECT_EQ(purge_loaded.in_contract_ed25519, purge.in_contract_ed25519);
+    purge_data[0] = 1;
+    EXPECT_THROW(serialization::parse_binary(purge_data, purge_loaded), std::runtime_error);
 }

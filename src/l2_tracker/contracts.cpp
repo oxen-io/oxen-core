@@ -45,6 +45,9 @@ namespace call {
     const crypto::hash4 ServiceNodeRewards_allServiceNodeIDs =
             crypto::keccak_prefix<crypto::hash4>("allServiceNodeIDs()"sv);  // 0xabf2c503
 
+    const crypto::hash4 ServiceNodeRewards_allServiceNodeIDsV2 =
+            crypto::keccak_prefix<crypto::hash4>("allServiceNodeIDsV2()"sv);
+
 }  // namespace call
 
 }  // namespace eth::contract

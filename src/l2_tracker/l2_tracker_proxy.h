@@ -9,6 +9,7 @@
 #include "l2_tracker/events.h"
 #include "serialization/crypto.h"
 #include "serialization/map.h"
+#include "serialization/optional.h"
 #include "serialization/serialization.h"
 #include "serialization/set.h"
 #include "serialization/string.h"
@@ -55,8 +56,10 @@ void serialize_object(Archive& ar, L2State& l2) {
 
 template <class Archive>
 void serialize_object(Archive& ar, L2PurgeState& l2p) {
+    // Version 2 added the Ed25519 pubkeys from the contract's allServiceNodeIDsV2; see L2State for
+    // how the version is negotiated.
     field(ar, "#", l2p.version);
-    if (Archive::is_deserializer && l2p.version != 1)
+    if (Archive::is_deserializer && l2p.version != L2PurgeState::MAX_VERSION)
         throw std::runtime_error{
                 "Don't know how to deserialize v{} L2 purge state data"_format(l2p.version)};
 
@@ -65,6 +68,7 @@ void serialize_object(Archive& ar, L2PurgeState& l2p) {
 
     field(ar, "latest_height", l2p.latest_height);
     field(ar, "contract_bls_pubkeys", l2p.in_contract);
+    field(ar, "contract_ed25519_pubkeys", l2p.in_contract_ed25519);
 }
 
 template <std::derived_from<event::L2StateChange> Event>

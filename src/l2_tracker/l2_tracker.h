@@ -83,14 +83,33 @@ struct L2State {
     std::map<uint64_t, uint64_t> reward_rate;
 };
 
+// The nodes in the rewards contract as of an L2 height, which a node is purged for being missing
+// from.
 struct L2PurgeState {
-    static constexpr uint8_t MIN_VERSION = 1;
-    static constexpr uint8_t MAX_VERSION = 1;
+    static constexpr uint8_t MIN_VERSION = 2;
+    static constexpr uint8_t MAX_VERSION = 2;
     uint8_t version = MAX_VERSION;
     uint64_t chain_id;
     std::string rewards_contract;
     uint64_t latest_height = 0;
+
+    // The BN254 keys of the nodes in the contract, from `allServiceNodeIDs()`.  Empty once the
+    // contract has switched to BLS12-381 keys, when that call reverts.  Besides the purge checks of
+    // a contract without `allServiceNodeIDsV2()`, this is what the BN254 signing of exits and
+    // liquidations uses.
     std::unordered_set<eth::bls_public_key> in_contract;
+
+    // The Ed25519 pubkeys of the nodes in the contract, from `allServiceNodeIDsV2()`, or nullopt if
+    // the contract does not have that call (one that has not been upgraded for BLS12-381 keys).
+    // Purge checks use this when it is present, because it works whether or not the contract has
+    // switched to BLS12-381 keys.
+    std::optional<std::unordered_set<crypto::public_key>> in_contract_ed25519;
+
+    // Returns true if this holds a list of the contract's nodes for the purge checks: an empty list
+    // means that the last update failed, not that the contract is empty.
+    bool has_node_list() const {
+        return in_contract_ed25519 ? !in_contract_ed25519->empty() : !in_contract.empty();
+    }
 };
 
 class L2Proxy;
@@ -172,6 +191,9 @@ class L2Tracker {
     //    check we performed then we fetch the full set of current nodes from the contract; any
     //    nodes present in the oxend service node list that are neither present in the contract nor
     //    present in the list of recent removal/liquidation events becauses a node to be purged.
+    //    We fetch the list with `allServiceNodeIDsV2()`, and then with `allServiceNodeIDs()`: a
+    //    contract that has not been upgraded for BLS12-381 keys does not have the first (and so the
+    //    call reverts), and one that has switched to BLS12-381 keys reverts the second.
     //    This follows the same confirmation voting process as events from step 4 for removing the
     //    node from the network.  If this request fails because the height is quite old then we
     //    retry the request for the current height (but don't load Purge txes if using that
@@ -183,6 +205,16 @@ class L2Tracker {
     void update_rewards(std::optional<std::forward_list<uint64_t>> more = std::nullopt);
     void update_logs();
     void update_purge_list(bool curr_height_fallback = false);
+    void update_purge_list_bn254(
+            uint64_t purge_height,
+            bool curr_height_fallback,
+            std::optional<std::unordered_set<crypto::public_key>> in_contract_ed25519);
+    void finish_purge_list_update(
+            uint64_t purge_height,
+            bool curr_height_fallback,
+            std::optional<std::pair<
+                    std::unordered_set<eth::bls_public_key>,
+                    std::optional<std::unordered_set<crypto::public_key>>>> lists);
     void update_done(bool complete = true);
 
     void generate_purge_transactions();

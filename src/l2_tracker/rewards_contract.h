@@ -51,6 +51,7 @@ struct NonSigners {
 };
 
 using ServiceNodeIDs = std::vector<std::pair<uint64_t, bls_public_key>>;
+using ServiceNodeIDsV2 = std::vector<std::pair<uint64_t, crypto::public_key>>;
 
 class RewardsContract {
   public:
@@ -70,6 +71,11 @@ class RewardsContract {
             std::function<void(std::optional<NonSigners>)> callback);
 
     static ServiceNodeIDs parse_all_service_node_ids(std::string_view call_result_hex);
+
+    // Parses the result of the contract's `allServiceNodeIDsV2()`, returning the contract ID and
+    // Ed25519 pubkey of each node.  (The call also returns each node's BLS12-381 key, which is not
+    // needed here.)  Throws if the result is not a valid encoding.
+    static ServiceNodeIDsV2 parse_all_service_node_ids_v2(std::string_view call_result_hex);
 
     // Executes `allServiceNodeIDs` on the smart contract and retrieve all the BLS public keys and
     // the ID allocated for each key in the contract.  Asynchronous; invokes the given callback when
