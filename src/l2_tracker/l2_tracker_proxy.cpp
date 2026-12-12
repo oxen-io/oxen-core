@@ -594,7 +594,7 @@ void L2Tracker::proxy_request_state(oxenmq::ConnectionID conn, bool purge_state)
     proxy_request_generic(
             conn,
             purge_state ? "l2_proxy.purge_state" : "l2_proxy.state",
-            "{}"_format(L2PurgeState::MAX_VERSION),
+            "{}"_format(purge_state ? L2PurgeState::MAX_VERSION : L2State::MAX_VERSION),
             purge_state ? "L2 purge state"sv : "L2 state"sv,
             id,
             [this, purge_state](
@@ -689,10 +689,9 @@ void L2Tracker::proxy_update_state(L2State&& new_state, std::string_view from) {
     state = std::move(new_state);
 
     auto add_to_pool = [this](const auto& event) { add_to_mempool(event); };
-    state.recent_regs.for_each(add_to_pool);
-    state.recent_exits.for_each(add_to_pool);
-    state.recent_unlocks.for_each(add_to_pool);
-    state.recent_req_changes.for_each(add_to_pool);
+    std::apply(
+            [&add_to_pool](auto&... recent) { (recent.for_each(add_to_pool), ...); },
+            state.recent_events);
 
     latest_height_ts = std::chrono::steady_clock::now();
 }

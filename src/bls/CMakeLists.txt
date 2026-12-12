@@ -27,7 +27,8 @@
 # THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 oxen_add_library(bls_crypto
-    bls_crypto.cpp)
+    bls_crypto.cpp
+    bls381.cpp)
 
 target_link_libraries(bls_crypto
     PUBLIC
@@ -36,10 +37,12 @@ target_link_libraries(bls_crypto
     PRIVATE
     logging
     bn256
+    blst
     sessiondep::gmp)
 
 oxen_add_library(bls_aggregator
-    bls_aggregator.cpp)
+    bls_aggregator.cpp
+    bls381_signing.cpp)
 
 target_link_libraries(bls_aggregator
     PUBLIC

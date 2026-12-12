@@ -284,6 +284,16 @@ namespace feature {
     constexpr auto ETH_BLS = hf::hf21_eth;
     constexpr auto SN_PK_IS_ED25519 = hf::hf21_eth;
     constexpr auto CONCENSUS_DEREG_CHECK = hf::hf23_larger_pulse;
+    // Uptime proofs always carry the service node's BLS12-381 pubkey together with Ed25519 and
+    // BLS12-381 signatures inside the proof dict.  From this hard fork those inner signatures are
+    // required and are the only signatures on a proof: the separate Ed25519 signature of the proof
+    // hash in the p2p message must be omitted.  Before it, they are optional on receipt and the
+    // separate signature is still required, because nodes that have not upgraded verify only that.
+    constexpr auto PROOF_BLS381 = hf::hf23_larger_pulse;
+    // The transaction types of the L2 events of the rewards contract's switch from BN254 to
+    // BLS12-381 keys, and of the events that replace the BN254-keyed ones after it (see
+    // eth::event::NewServiceNodeV3 and the events after it), are valid from this hard fork.
+    constexpr auto BLS381_EVENTS = hf::hf23_larger_pulse;
 }  // namespace feature
 
 enum class network_type : uint8_t {

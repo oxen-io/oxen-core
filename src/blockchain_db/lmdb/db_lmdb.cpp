@@ -5843,7 +5843,8 @@ struct service_node_proof_serialized : service_node_proof_serialized_old {
         info.proof->storage_server_version = little_to_host_container(storage_server_version);
         info.proof->lokinet_version = little_to_host_container(lokinet_version);
         // BLS pubkey & pop are only temporary during the HF20 transition period, so we don't store
-        // or retrieve them, which means they don't persist across a restart.
+        // or retrieve them, which means they don't persist across a restart.  The BLS12-381 pubkey
+        // isn't stored either, so after a restart it is unknown until the node's next proof.
     }
 
     operator service_nodes::proof_info() const {

@@ -64,7 +64,7 @@ using tools::span_guts;
 namespace {
 
     // PRAGMA user_version of the current schema.
-    constexpr int SCHEMA_VERSION = 6;
+    constexpr int SCHEMA_VERSION = 8;
 
     // The hashes of the transactions without inputs (other than miner txs) whose rows a limited
     // history has dropped.  Unlike a transaction with inputs, whose spent key images (kept for
@@ -119,6 +119,15 @@ ALTER TABLE blocks DROP COLUMN long_term_weight;
 DELETE FROM properties WHERE key = 'max_block_size';
 )");
         }
+        if (version < 7)
+            conn.sql.exec(R"(
+ALTER TABLE sn_proofs ADD COLUMN pubkey_bls381 BLOB CHECK(pubkey_bls381 IS NULL OR length(pubkey_bls381) = 48);
+)");
+        if (version < 8)
+            conn.sql.exec(R"(
+ALTER TABLE sn_proofs ADD COLUMN proof BLOB;
+ALTER TABLE sn_proofs ADD COLUMN ed_sig BLOB CHECK(ed_sig IS NULL OR length(ed_sig) = 64);
+)");
     }
 
     // Upper bound on the values bound into one `IN (...)` list, well below SQLite's limit on the
@@ -239,6 +248,9 @@ CREATE TABLE sn_states (
 ) STRICT;
 CREATE INDEX sn_states_full ON sn_states(height) WHERE NOT quorums_only;
 
+-- pubkey_bls381 is NULL for a node whose latest proof carried no BLS12-381 pubkey.  `proof` and
+-- `ed_sig` are that proof's bt-encoded dict and the Ed25519 signature sent alongside it, kept only
+-- with --keep-uptime-proofs; ed_sig is NULL for a proof sent without one.
 CREATE TABLE sn_proofs (
     pubkey             BLOB    PRIMARY KEY CHECK(length(pubkey) = 32),
     timestamp          INTEGER NOT NULL,
@@ -248,7 +260,10 @@ CREATE TABLE sn_proofs (
     quorumnet_port     INTEGER NOT NULL,
     version            INTEGER NOT NULL,
     storage_version    INTEGER NOT NULL,
-    lokinet_version    INTEGER NOT NULL
+    lokinet_version    INTEGER NOT NULL,
+    pubkey_bls381      BLOB    CHECK(pubkey_bls381 IS NULL OR length(pubkey_bls381) = 48),
+    proof              BLOB,
+    ed_sig             BLOB    CHECK(ed_sig IS NULL OR length(ed_sig) = 64)
 ) STRICT, WITHOUT ROWID;
 
 -- `checkpoint` is the serialized checkpoint_t that arrived with the block, if any.
@@ -2536,7 +2551,7 @@ void BlockchainSQLite::delete_service_node_archives(uint64_t begin, uint64_t end
 namespace {
     constexpr auto SN_PROOF_COLUMNS =
             "pubkey, timestamp, ip, storage_https_port, storage_omq_port, quorumnet_port, version, "
-            "storage_version, lokinet_version"sv;
+            "storage_version, lokinet_version, pubkey_bls381, proof, ed_sig"sv;
 
     int64_t pack_version(const std::array<uint16_t, 3>& v) {
         return v[0] * int64_t{1'000'000} + v[1] * int64_t{1'000} + v[2];
@@ -2562,6 +2577,14 @@ namespace {
         info.proof->version = unpack_version(st.getColumn(6).getInt64());
         info.proof->storage_server_version = unpack_version(st.getColumn(7).getInt64());
         info.proof->lokinet_version = unpack_version(st.getColumn(8).getInt64());
+        info.proof->pubkey_bls381 = st.getColumn(9).isNull()
+                                          ? eth::bls381_public_key{}
+                                          : blob_guts<eth::bls381_public_key>{st.getColumn(9)};
+        info.proof->serialized_proof =
+                st.getColumn(10).isNull() ? "" : as_view(blob{st.getColumn(10)});
+        info.proof->sig_ed25519 = st.getColumn(11).isNull()
+                                        ? crypto::ed25519_signature{}
+                                        : blob_guts<crypto::ed25519_signature>{st.getColumn(11)};
         // Since SN_PK_IS_ED25519 a service node's pubkey is its ed25519 pubkey, so that is not
         // stored separately.
         info.update_pubkey(blob_guts<crypto::ed25519_public_key>{st.getColumn(0)});
@@ -2586,10 +2609,12 @@ void BlockchainSQLite::set_service_node_proof(
         const crypto::public_key& pubkey, const service_nodes::proof_info& proof) {
     log::trace(logcat, "BlockchainSQLite::{}", __func__);
     const auto& p = *proof.proof;
+    // The outer signature is only stored as part of the raw proof, as it is of no use without it.
+    const bool raw = !p.serialized_proof.empty();
     in_write_txn([&](Connection& conn) {
         conn.prepared_exec(
-                "INSERT OR REPLACE INTO sn_proofs ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"_format(
-                        SN_PROOF_COLUMNS),
+                "INSERT OR REPLACE INTO sn_proofs ({}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"_format(SN_PROOF_COLUMNS),
                 span_guts(pubkey),
                 as_i64(proof.timestamp),
                 p.public_ip.addr,
@@ -2598,7 +2623,10 @@ void BlockchainSQLite::set_service_node_proof(
                 p.qnet_port,
                 pack_version(p.version),
                 pack_version(p.storage_server_version),
-                pack_version(p.lokinet_version));
+                pack_version(p.lokinet_version),
+                p.pubkey_bls381 ? std::optional{span_guts(p.pubkey_bls381)} : std::nullopt,
+                raw ? std::optional{as_blob(p.serialized_proof)} : std::nullopt,
+                raw && p.sig_ed25519 ? std::optional{span_guts(p.sig_ed25519)} : std::nullopt);
     });
 }
 
@@ -2614,6 +2642,14 @@ BlockchainSQLite::get_all_service_node_proofs() const {
         update_proof_info(st, result[pubkey]);
     }
     return result;
+}
+
+void BlockchainSQLite::drop_raw_uptime_proofs() {
+    log::trace(logcat, "BlockchainSQLite::{}", __func__);
+    in_write_txn([](Connection& conn) {
+        conn.prepared_exec(
+                "UPDATE sn_proofs SET proof = NULL, ed_sig = NULL WHERE proof IS NOT NULL");
+    });
 }
 
 bool BlockchainSQLite::remove_service_node_proof(const crypto::public_key& pubkey) {

@@ -542,6 +542,19 @@ void parse_request(BLS_REWARDS_REQUEST& cmd, rpc_input in) {
     get_values(in, "address", required{cmd.request.address}, "height", cmd.request.height);
 }
 
+void parse_request(BLS381_REWARDS_REQUEST& cmd, rpc_input in) {
+    get_values(in, "address", required{cmd.request.address}, "height", cmd.request.height);
+}
+
+void parse_request(BLS381_EXIT_REQUEST& cmd, rpc_input in) {
+    get_values(
+            in,
+            "liquidate",
+            required{cmd.request.liquidate},
+            "pubkey",
+            required{cmd.request.pubkey});
+}
+
 void parse_request(BLS_EXIT_LIQUIDATION_LIST& cmd, rpc_input in) {
     std::vector<std::string_view> fields;
     get_values(in, "fields", fields);

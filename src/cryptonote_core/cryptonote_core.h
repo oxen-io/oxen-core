@@ -582,6 +582,12 @@ class core final {
      */
     bool offline() const { return m_offline; }
 
+    /**
+     * @brief get whether the latest uptime proof of every service node is kept exactly as
+     * received (--keep-uptime-proofs)
+     */
+    bool keep_uptime_proofs() const { return m_keep_uptime_proofs; }
+
     // Initiates an asynchronous rewards signing request to the network's nodes and returns
     // immediately.  `callback` gets invoked once the requests are finished.
     void bls_rewards_request(
@@ -596,6 +602,17 @@ class core final {
             bool liquidate,
             std::function<void(std::shared_ptr<const eth::bls_exit_liquidation_response>)>
                     callback);
+
+    // The BLS12-381 counterparts of bls_rewards_request and bls_exit_liquidation_request: see
+    // eth::bls_aggregator.
+    void bls381_rewards_request(
+            const eth::address& address,
+            uint64_t height,
+            std::function<void(std::shared_ptr<const eth::bls381_rewards_response>)> callback);
+    void bls381_exit_request(
+            const crypto::public_key& pubkey,
+            bool liquidate,
+            std::function<void(std::shared_ptr<const eth::bls381_exit_response>)> callback);
 
     eth::bls_registration_response bls_registration(const eth::address& ethereum_address) const;
 
@@ -958,6 +975,7 @@ class core final {
     bool m_offline;
     bool m_pad_transactions;
     bool m_has_ip_check_disabled;
+    bool m_keep_uptime_proofs = false;
 
     // Recently seen proof filter for uptime proofs so that we can drop repeated proofs without
     // processing them.

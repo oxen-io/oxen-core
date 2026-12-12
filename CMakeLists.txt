@@ -280,6 +280,7 @@ check_submodule(external/libquic external/oxen-encoding external/oxen-logging cm
 check_submodule(external/session-sqlite SQLiteCpp cmake/session-deps)
 check_submodule(external/ethyl external/cpr external/json)
 check_submodule(external/bn256)
+check_submodule(external/blst)
 check_submodule(external/date)
 if(BUILD_TESTS)
   check_submodule(external/googletest)

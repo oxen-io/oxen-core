@@ -49,6 +49,7 @@
 #include <string>
 #include <type_traits>
 
+#include "bls/bls381.h"
 #include "checkpoints/checkpoints.h"
 #include "common/guts.h"
 #include "common/median.h"
@@ -1891,6 +1892,7 @@ static void append_printable_service_node_list_entry(
             auto ed_pk = entry.value("pubkey_ed25519", ""sv);
             fmt::print(stream, "{}Auxiliary Public Keys/Addresses:\n", indent2);
             fmt::print(stream, "{}BLS: {}\n", indent3, entry.value("pubkey_bls", ""sv));
+            fmt::print(stream, "{}BLS381: {}\n", indent3, entry.value("pubkey_bls381", ""sv));
             if (conf.HAVE_LOKINET || conf.HAVE_SESSION_ROUTER)
                 fmt::print(
                         stream,
@@ -2792,8 +2794,12 @@ bool rpc_command_executor::prepare_eth_registration(
     auto ed_sig = reg_info["service_node_signature"].get<std::string>();
     auto bls_pubkey = reg_info["bls_pubkey"].get<std::string>();
     auto bls_sig = reg_info["bls_signature"].get<std::string>();
+    auto bls381_pubkey = reg_info["bls381_pubkey"].get<std::string>();
+    auto bls381_sig = reg_info["bls381_signature"].get<std::string>();
+    auto ed_sig_v2 = reg_info["service_node_signature_v2"].get<std::string>();
 
     if (url == "print") {
+        constexpr size_t ELEMENT_HEX = 2 * eth::bls381::FIELD_ELEMENT_SIZE;
         tools::msg_writer(
                 "{}\n",
                 fmt::styled("L2 Contract Registration Information:", fmt::emphasis::underline));
@@ -2802,21 +2808,44 @@ bool rpc_command_executor::prepare_eth_registration(
                 "{} {} {}\n"
                 "{} {} {}\n"
                 "{} {} {} {} {}\n"
+                "{} {} {}\n"
+                "{} {} {}\n"
+                "{} {} {} {} {}\n"
                 "{} {}\n",
-                fmt::styled("   ed25519_pubkey:", fmt::emphasis::bold),
+                fmt::styled("      ed25519_pubkey:", fmt::emphasis::bold),
                 fmt::styled(snode_pubkey, fmt::fg(fmt::terminal_color::bright_green)),
-                fmt::styled("       bls_pubkey:", fmt::emphasis::bold),
+                fmt::styled("          bls_pubkey:", fmt::emphasis::bold),
                 fmt::styled(bls_pubkey.substr(0, 64), fmt::fg(fmt::terminal_color::bright_blue)),
                 fmt::styled(bls_pubkey.substr(64), fmt::fg(fmt::terminal_color::blue)),
-                fmt::styled("ed25519_signature:", fmt::emphasis::bold),
+                fmt::styled("   ed25519_signature:", fmt::emphasis::bold),
                 fmt::styled(ed_sig.substr(0, 64), fmt::fg(fmt::terminal_color::bright_cyan)),
                 fmt::styled(ed_sig.substr(64), fmt::fg(fmt::terminal_color::cyan)),
-                fmt::styled("    bls_signature:", fmt::emphasis::bold),
+                fmt::styled("       bls_signature:", fmt::emphasis::bold),
                 fmt::styled(bls_sig.substr(0, 64), fmt::fg(fmt::terminal_color::bright_magenta)),
                 fmt::styled(bls_sig.substr(64, 64), fmt::fg(fmt::terminal_color::magenta)),
                 fmt::styled(bls_sig.substr(128, 64), fmt::fg(fmt::terminal_color::bright_magenta)),
                 fmt::styled(bls_sig.substr(192), fmt::fg(fmt::terminal_color::magenta)),
-                fmt::styled(" operator_address:", fmt::emphasis::bold),
+                fmt::styled("       bls381_pubkey:", fmt::emphasis::bold),
+                fmt::styled(
+                        bls381_pubkey.substr(0, ELEMENT_HEX),
+                        fmt::fg(fmt::terminal_color::bright_blue)),
+                fmt::styled(bls381_pubkey.substr(ELEMENT_HEX), fmt::fg(fmt::terminal_color::blue)),
+                fmt::styled("ed25519_signature_v2:", fmt::emphasis::bold),
+                fmt::styled(ed_sig_v2.substr(0, 64), fmt::fg(fmt::terminal_color::bright_cyan)),
+                fmt::styled(ed_sig_v2.substr(64), fmt::fg(fmt::terminal_color::cyan)),
+                fmt::styled("    bls381_signature:", fmt::emphasis::bold),
+                fmt::styled(
+                        bls381_sig.substr(0, ELEMENT_HEX),
+                        fmt::fg(fmt::terminal_color::bright_magenta)),
+                fmt::styled(
+                        bls381_sig.substr(ELEMENT_HEX, ELEMENT_HEX),
+                        fmt::fg(fmt::terminal_color::magenta)),
+                fmt::styled(
+                        bls381_sig.substr(2 * ELEMENT_HEX, ELEMENT_HEX),
+                        fmt::fg(fmt::terminal_color::bright_magenta)),
+                fmt::styled(
+                        bls381_sig.substr(3 * ELEMENT_HEX), fmt::fg(fmt::terminal_color::magenta)),
+                fmt::styled("    operator_address:", fmt::emphasis::bold),
                 fmt::styled("{}"_format(op_addr), fmt::fg(fmt::terminal_color::bright_yellow)));
     } else if (url == "plaintext") {
         tools::msg_writer(
@@ -2825,11 +2854,17 @@ bool rpc_command_executor::prepare_eth_registration(
                 "bls_pubkey: {}\n"
                 "ed25519_signature: {}\n"
                 "bls_signature: {}\n"
+                "bls381_pubkey: {}\n"
+                "ed25519_signature_v2: {}\n"
+                "bls381_signature: {}\n"
                 "operator_address: {}\n",
                 snode_pubkey,
                 bls_pubkey,
                 ed_sig,
                 bls_sig,
+                bls381_pubkey,
+                ed_sig_v2,
+                bls381_sig,
                 op_addr);
     } else if (url == "contract") {
         tools::msg_writer(
@@ -2880,7 +2915,10 @@ bool rpc_command_executor::prepare_eth_registration(
                 {"sig_ed25519"s, ed_sig},
                 {"pubkey_bls"s, bls_pubkey},
                 {"sig_bls"s, bls_sig},
-                {"operator"s, "{}"_format(op_addr)}};
+                {"operator"s, "{}"_format(op_addr)},
+                {"pubkey_bls381"s, bls381_pubkey},
+                {"sig_bls381"s, bls381_sig},
+                {"sig_ed25519_v2"s, ed_sig_v2}};
 
         auto response = cpr::Post(cprurl, msg);
 

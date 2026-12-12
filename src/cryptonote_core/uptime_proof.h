@@ -1,6 +1,7 @@
 #pragma once
 
 #include <oxen/quic/ip.hpp>
+#include <string_view>
 
 #include "crypto/crypto.h"
 #include "cryptonote_protocol/cryptonote_protocol_defs.h"
@@ -11,11 +12,18 @@ struct service_node_keys;
 
 namespace uptime_proof {
 
+// The domain separation tag of the BLS12-381 signature in an uptime proof.  Its first part,
+// `SessionSN-UptimeProof-V01`, names Session service nodes, uptime proofs and version 1 of the
+// signed proof.  The comment at the top of bls/bls381.h explains what a domain separation tag is,
+// why each kind of signed message has its own, and what the rest of this tag means.
+inline constexpr std::string_view BLS381_DST =
+        "SessionSN-UptimeProof-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
+
 // Class containing uptime proof details and serialization code.
 //
 // Note that members of this class are publicly exposed and non-const for convenience, but generally
-// should be treated as read-only (as changes will not propagate to the proof's hash and
-// serialization).
+// should be treated as read-only (as changes will not propagate to the proof's serialization or
+// signature).
 class Proof {
 
   public:
@@ -26,8 +34,20 @@ class Proof {
 
     uint64_t timestamp{};
     crypto::ed25519_public_key pubkey_ed25519{};
+
+    // The Ed25519 signature of keccak(serialized proof) that is sent alongside the proof before
+    // feature::PROOF_BLS381.  It is null from that hard fork on, when the proof carries only the
+    // signatures inside its serialized dict.
     crypto::ed25519_signature sig_ed25519{};
+
+    // The node's BN254 pubkey, which proofs carry until the rewards contract has switched to
+    // BLS12-381 keys (see service_node_list::bls381_active), and is null in a proof after that.
     eth::bls_public_key pubkey_bls{};
+
+    // The service node's BLS12-381 pubkey, or null for a proof that did not include one (which only
+    // proofs from before feature::PROOF_BLS381 may omit).
+    eth::bls381_public_key pubkey_bls381{};
+
     uint64_t l2_height{};
 
     // Copies the pubkey_ed25519 into a crypto::public_key for convenience.
@@ -52,18 +72,19 @@ class Proof {
     // Non-consensus field: stores the current git version or release tag to assist debugging.
     std::string version_tag;
 
-    // The hash of the proof data, computed during construction as either the hash of the incoming
-    // proof data, or the hash of the outgoing serialized proof data.  This is only available for a
-    // freshly created proof (incoming or outgoing) but will not be available across restarts (i.e.
-    // this is not persisted in the blockchain db).
-    crypto::hash proof_hash = crypto::null<crypto::hash>;
-
-    // For a proof we construct locally from fields, this contains the serialized proof info.  We
-    // *don't* populate this for incoming proofs, or persist this to the db.
+    // The proof's bt-encoded dict, exactly as it is sent on the network.  This is set for a proof
+    // built locally, and for a proof received from the network when the daemon keeps raw proofs
+    // (--keep-uptime-proofs), which the database then stores along with sig_ed25519.  It is empty
+    // otherwise.
     std::string serialized_proof;
 
     Proof() = default;
+
+    // Builds and signs this node's proof.  `bls381_active` is true once the rewards contract's
+    // switch to BLS12-381 keys has been confirmed, after which the proof no longer carries the
+    // BN254 pubkey and its proof of possession.
     Proof(cryptonote::hf hardfork,
+          bool bls381_active,
           cryptonote::network_type nettype,
           oxen::quic::ipv4 sn_public_ip,
           uint16_t sn_storage_https_port,
@@ -75,16 +96,27 @@ class Proof {
           std::array<uint16_t, 3> lokinet_version,
           const service_nodes::service_node_keys& keys);
 
+    // Deserializes a proof received from the network and verifies its signatures against the
+    // pubkeys that the proof contains.  `hardfork` is the hard fork in effect for the proof being
+    // received, which decides which signatures the proof must carry (see feature::PROOF_BLS381).
+    // `bls381_active` is true once the rewards contract's switch to BLS12-381 keys has been
+    // confirmed: the BN254 pubkey and proof of possession ("bk" and "bp") are then not allowed in
+    // the proof, and before that they are required.  Throws if the proof cannot be parsed, does not
+    // carry valid signatures, or does not follow those rules.
     Proof(cryptonote::hf hardfork,
+          bool bls381_active,
           cryptonote::network_type nettype,
-          std::string_view serialized_proof);
-    std::string bt_encode_uptime_proof(
-            cryptonote::hf hardfork, cryptonote::network_type nettype) const;
+          const cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request& req);
 
-    cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request generate_request(
-            cryptonote::hf hardfork) const;
+    cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request generate_request() const;
 
     bool operator==(const Proof& other) const;
+
+  private:
+    std::string bt_encode_uptime_proof(
+            bool bls381_active,
+            cryptonote::network_type nettype,
+            const service_nodes::service_node_keys& keys) const;
 };
 
 }  // namespace uptime_proof

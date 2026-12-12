@@ -16,6 +16,8 @@ void parse_request(BANNED& banned, rpc_input in);
 void parse_request(BLS_EXIT_LIQUIDATION_LIST& cmd, rpc_input in);
 void parse_request(BLS_EXIT_LIQUIDATION_REQUEST& cmd, rpc_input in);
 void parse_request(BLS_REWARDS_REQUEST& cmd, rpc_input in);
+void parse_request(BLS381_REWARDS_REQUEST& cmd, rpc_input in);
+void parse_request(BLS381_EXIT_REQUEST& cmd, rpc_input in);
 void parse_request(CONTRACT_REGISTRATION& reg, rpc_input in);
 void parse_request(FLUSH_CACHE& flush_cache, rpc_input in);
 void parse_request(FLUSH_TRANSACTION_POOL& flush_transaction_pool, rpc_input in);

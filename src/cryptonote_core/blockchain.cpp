@@ -69,6 +69,7 @@
 #include "ethereum_transactions.h"
 #include "l2_tracker/events.h"
 #include "logging/oxen_logger.h"
+#include "node_removal.h"
 #include "oxen/log.hpp"
 #include "ringct/rctSigs.h"
 #include "ringct/rctTypes.h"
@@ -3762,100 +3763,51 @@ void Blockchain::flush_invalid_blocks() {
     m_invalid_blocks.clear();
 }
 
-bool Blockchain::is_node_removable(const eth::bls_public_key& bls_pubkey, bool liquidatable) const {
-    // Case 1: recently removed nodes
-    bool recently_removed = false;
-    uint64_t liquid_height = 0;
+template <typename Key>
+bool Blockchain::is_removable(const Key& key, bool liquidatable) const {
+    constexpr bool bn254 = std::is_same_v<Key, eth::bls_public_key>;
+    node_removal_facts facts;
+
     service_node_list.for_each_recently_removed_node([&](const auto& node) {
-        assert(node.info.bls_public_key &&
-               "Invalid null key got inserted into the recently removed list");
-        if (bls_pubkey == node.info.bls_public_key) {
-            recently_removed = true;
-            liquid_height = node.liquidation_height;
-            return true;
-        }
-        return false;
+        bool match;
+        if constexpr (bn254)
+            // A node registered with a BLS12-381 key has no BN254 key, and so is not removable
+            // with a BN254 signature.
+            match = node.info.bls_public_key && key == node.info.bls_public_key;
+        else
+            match = key == node.service_node_pubkey;
+        if (match)
+            facts.liquidation_height = node.liquidation_height;
+        return match;
     });
 
-    if (recently_removed) {
-        if (liquidatable) {
-            bool is_liq = get_current_blockchain_height() >= liquid_height;
-            log::debug(
-                    logcat,
-                    "{} is removable {} liquidatable: recently removed node with liq. height {}",
-                    bls_pubkey,
-                    is_liq ? "and" : "but not",
-                    liquid_height);
-            // The only difference between liquidatable and removable is that a non-liquidatable but
-            // removal node is one that exists in recently removed nodes, and the liquidation height
-            // is not yet reached.  (If we didn't find it in recently_removed, then removable and
-            // liquidatable status are the same and so we don't have to worry about liquidatable
-            // below this).
-            return is_liq;
-        }
-
-        log::debug(logcat, "{} is a removable, recently removed node", bls_pubkey);
-        return true;
+    if (!facts.liquidation_height) {
+        service_node_list.for_each_pending_l2_state([&](const auto& event, const auto&) {
+            if (registers(event, key))
+                facts.pending_registration = true;
+            return facts.pending_registration;
+        });
+        if constexpr (bn254)
+            facts.registered = static_cast<bool>(service_node_list.find_public_key_registered(key));
+        else
+            facts.registered = service_node_list.is_service_node(key);
+        if (m_l2_tracker)
+            facts.in_contract = m_l2_tracker->is_in_contract(key);
     }
 
-    bool pending_reg = false;
-    service_node_list.for_each_pending_l2_state(
-            [&]<typename Event>(const Event& e, const auto& /*vote_info*/) {
-                if constexpr (std::is_same_v<Event, eth::event::NewServiceNodeV2>) {
-                    if (e.bls_pubkey == bls_pubkey) {
-                        pending_reg = true;
-                        return true;
-                    }
-                    return false;
-                } else {
-                    static_assert(
-                            std::is_same_v<Event, eth::event::ServiceNodeExitRequest> ||
-                            std::is_same_v<Event, eth::event::ServiceNodeExit> ||
-                            std::is_same_v<Event, eth::event::StakingRequirementUpdated> ||
-                            std::is_same_v<Event, eth::event::ServiceNodePurge>);
-                }
-            });
+    return node_removable(
+            facts,
+            get_current_blockchain_height(),
+            liquidatable,
+            bn254 ? "BLS pubkey {}"_format(key) : "Service node {}"_format(key));
+}
 
-    // Incoming, unconfirmed registrations are not removable:
-    if (pending_reg) {
-        log::debug(
-                logcat,
-                "{} is not removable: found a pending but unconfirmed new service node event with "
-                "that BLS pubkey",
-                bls_pubkey);
-        return false;
-    }
+bool Blockchain::is_node_removable(const eth::bls_public_key& bls_pubkey, bool liquidatable) const {
+    return is_removable(bls_pubkey, liquidatable);
+}
 
-    // Case 2: not in the registered SN list, recently removed, or incoming unconfirmed, but *is* in
-    // the contract: this is both removable and liquidatable.
-    if (service_node_list.find_public_key_registered(bls_pubkey)) {
-        log::debug(
-                logcat,
-                "{} is not removable: pubkey belongs to a registered service node",
-                bls_pubkey);
-        return false;
-    }
-
-    if (!m_l2_tracker) {
-        log::debug(
-                logcat,
-                "No L2 tracker configured; skipping in-contract-but-not-oxend removable check of "
-                "{}",
-                bls_pubkey);
-        return false;
-    }
-
-    if (m_l2_tracker->is_in_contract(bls_pubkey).value_or(false)) {
-        log::debug(
-                logcat, "{} is removable: found in contract but not in oxend SN list", bls_pubkey);
-        return true;
-    }
-
-    log::debug(
-            logcat,
-            "{} is not removable: BLS pubkey is neither registered, nor found in L2 contract",
-            bls_pubkey);
-    return false;
+bool Blockchain::is_node_removable(const crypto::public_key& sn_pubkey, bool liquidatable) const {
+    return is_removable(sn_pubkey, liquidatable);
 }
 
 std::unordered_map<eth::bls_public_key, bool> Blockchain::get_removable_nodes() const {
@@ -3868,9 +3820,11 @@ std::unordered_map<eth::bls_public_key, bool> Blockchain::get_removable_nodes() 
     // Case 1: recently removed nodes
     size_t liq_count = 0;
     service_node_list.for_each_recently_removed_node([&](const auto& node) {
-        assert(node.info.bls_public_key &&
-               "Invalid null key got inserted into the recently removed list");
         const auto& blspk = node.info.bls_public_key;
+        // A node registered with a BLS12-381 key has no BN254 key, and so is not removable with a
+        // BN254 signature.
+        if (!blspk)
+            return;
         bool liquidatable = height >= node.liquidation_height;
         result.emplace(blspk, liquidatable);
         if (liquidatable)
@@ -3925,7 +3879,14 @@ std::unordered_map<eth::bls_public_key, bool> Blockchain::get_removable_nodes() 
                             std::is_same_v<Event, eth::event::ServiceNodeExitRequest> ||
                             std::is_same_v<Event, eth::event::ServiceNodeExit> ||
                             std::is_same_v<Event, eth::event::StakingRequirementUpdated> ||
-                            std::is_same_v<Event, eth::event::ServiceNodePurge>);
+                            std::is_same_v<Event, eth::event::ServiceNodePurge> ||
+                            std::is_same_v<Event, eth::event::NewServiceNodeV3> ||
+                            std::is_same_v<Event, eth::event::ServiceNodeExitRequestV2> ||
+                            std::is_same_v<Event, eth::event::ServiceNodeExitV2> ||
+                            std::is_same_v<Event, eth::event::StakingRequirementUpdatedV2> ||
+                            std::is_same_v<Event, eth::event::ServiceNodePurgeV2> ||
+                            std::is_same_v<Event, eth::event::BLS381PubkeysLoaded> ||
+                            std::is_same_v<Event, eth::event::BLS381Activated>);
                 }
             });
 
@@ -4120,7 +4081,7 @@ bool Blockchain::check_tx_inputs(
 #endif
 
     auto a = std::chrono::steady_clock::now();
-    bool res = check_tx_inputs(tx, tvc, &max_used_block_height, key_image_conflicts);
+    bool res = check_tx_inputs(tx, tvc, std::nullopt, &max_used_block_height, key_image_conflicts);
     if (m_show_time_stats) {
         size_t ring_size = 0;
         if (!tx.vin.empty() && std::holds_alternative<txin_to_key>(tx.vin[0]))
@@ -4379,6 +4340,7 @@ bool Blockchain::expand_transaction_2(
 bool Blockchain::check_tx_inputs(
         transaction& tx,
         tx_verification_context& tvc,
+        std::optional<uint64_t> block_height,
         uint64_t* pmax_used_block_height,
         std::unordered_set<crypto::key_image>* key_image_conflicts) {
     ZoneScoped;
@@ -4773,7 +4735,8 @@ bool Blockchain::check_tx_inputs(
         }
 
         if (is_l2_event_tx(tx.type)) {
-            if (!eth::validate_event_tx(tx.type, hf_version, tx, &tvc.m_verbose_error)) {
+            if (!eth::validate_event_tx(
+                        tx.type, hf_version, m_nettype, block_height, tx, &tvc.m_verbose_error)) {
                 log::error(logverify, "Failed to validate {} TX: {}", tx.type, tvc.m_verbose_error);
                 return false;
             }
@@ -5678,7 +5641,7 @@ bool Blockchain::handle_block_to_main_chain(
         {
             // validate that transaction inputs and the keys spending them are correct.
             tx_verification_context tvc{};
-            if (!check_tx_inputs(tx, tvc)) {
+            if (!check_tx_inputs(tx, tvc, chain_height)) {
                 log::info(
                         logcat,
                         fg(fmt::terminal_color::red),

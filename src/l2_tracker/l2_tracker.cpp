@@ -156,10 +156,7 @@ static inline uint64_t reward_height(uint64_t l2_height, uint64_t reward_update_
 
 void L2Tracker::prune_old_states() {
     const auto expiry = state.latest_height - std::min(state.latest_height, HIST_SIZE);
-    state.recent_regs.expire(expiry);
-    state.recent_unlocks.expire(expiry);
-    state.recent_exits.expire(expiry);
-    state.recent_req_changes.expire(expiry);
+    std::apply([expiry](auto&... recent) { (recent.expire(expiry), ...); }, state.recent_events);
     auto reward_exp = reward_height(expiry, core.get_net_config().L2_REWARD_POOL_UPDATE_BLOCKS);
     state.reward_rate.erase(state.reward_rate.begin(), state.reward_rate.lower_bound(reward_exp));
 }
@@ -569,19 +566,18 @@ void L2Tracker::update_logs_internal() {
                             continue;
                         }
                         try {
-                            auto tx = get_log_event(state.chain_id, log);
+                            auto tx = get_log_event(
+                                    state.chain_id, log, core.blockchain.get_network_version());
                             add_to_mempool(tx);
-                            if (auto* reg = std::get_if<event::NewServiceNodeV2>(&tx))
-                                state.recent_regs.add(std::move(*reg), *log.blockNumber);
-                            else if (auto* ul = std::get_if<event::ServiceNodeExitRequest>(&tx))
-                                state.recent_unlocks.add(std::move(*ul), *log.blockNumber);
-                            else if (auto* exit = std::get_if<event::ServiceNodeExit>(&tx))
-                                state.recent_exits.add(std::move(*exit), *log.blockNumber);
-                            else if (auto* req = std::get_if<event::StakingRequirementUpdated>(&tx))
-                                state.recent_req_changes.add(std::move(*req), *log.blockNumber);
-                            else {
-                                assert(tx.index() == 0);
-                            }
+                            std::visit(
+                                    [this, &log]<typename Event>(Event& e) {
+                                        if constexpr (L2State::from_logs<Event>)
+                                            state.recent<Event>().add(
+                                                    std::move(e), *log.blockNumber);
+                                        else
+                                            assert((std::is_same_v<Event, std::monostate>));
+                                    },
+                                    tx);
                         } catch (const std::exception& e) {
 
                             fmt::memory_buffer buffer{};
@@ -658,7 +654,7 @@ void L2Tracker::generate_purge_transactions() {
         return;
     }
 
-    if (purge_state.in_contract.empty()) {
+    if (!purge_state.has_node_list()) {
         log::debug(logcat, "Skipping purge tx creation: service node list is entirely empty");
         return;
     }
@@ -680,20 +676,26 @@ void L2Tracker::generate_purge_transactions() {
                     // contributors will be empty for nodes which did not transition with HF21, and
                     // those nodes will not be in the contract but should be purged by
                     // decommission->deregister rather than this mechanism
-                    if (!info.contributors.empty() && is_node_purgeable(info.bls_public_key))
+                    if (!info.contributors.empty() && is_node_purgeable(pubkey))
                         to_purge.emplace_back(pubkey, info.bls_public_key);
                 });
     }
 
-    if (!to_purge.empty()) {
-        event::ServiceNodePurge purge{state.chain_id, purge_state.latest_height};
-        for (auto& [pk, bls] : to_purge) {
-            log::warning(
-                    logcat,
-                    "service node {} (bls: {}) is not in the L2 rewards "
-                    "contract; generating a purge tx",
-                    pk,
-                    bls);
+    const bool purge_v2 =
+            core.blockchain.get_network_version() >= cryptonote::feature::BLS381_EVENTS;
+    for (auto& [pk, bls] : to_purge) {
+        log::warning(
+                logcat,
+                "service node {} (bls: {}) is not in the L2 rewards contract; generating a purge "
+                "tx",
+                pk,
+                bls);
+        if (purge_v2) {
+            event::ServiceNodePurgeV2 purge{purge_state.latest_height};
+            purge.sn_pubkey = pk;
+            add_to_mempool(purge);
+        } else {
+            event::ServiceNodePurge purge{state.chain_id, purge_state.latest_height};
             purge.bls_pubkey = bls;
             add_to_mempool(purge);
         }
@@ -716,107 +718,152 @@ void L2Tracker::update_purge_list(bool curr_height_fallback) {
             curr_height_fallback ? " (fallback)" : "",
             purge_state.latest_height);
 
-    if (purge_height > purge_state.latest_height) {
-        provider->callReadFunctionJSONAsync(
-                core.get_net_config().ETHEREUM_REWARDS_CONTRACT,
-                "0x{:x}"_format(contract::call::ServiceNodeRewards_allServiceNodeIDs),
-                [this, purge_height, curr_height_fallback](
-                        std::optional<nlohmann::json> maybe_result) mutable {
-                    auto locks = tools::unique_locks(mutex, core.blockchain, core.mempool);
-                    bool make_fallback_request = false;
-                    auto update_finisher = oxen::defer([&] {
-                        std::apply([](auto&... lock) { (lock.unlock(), ...); }, locks);
-                        if (make_fallback_request) {
-                            update_purge_list(true);
-                        } else {
-                            update_done();
-                        }
-                    });
+    if (purge_height <= purge_state.latest_height) {
+        lock.unlock();
+        update_done();
+        return;
+    }
 
-                    if (!maybe_result) {
-                        log::warning(
-                                logcat,
-                                "Failed to fetch contract node list for L2 height {}",
-                                purge_height);
-                        if (!curr_height_fallback)
-                            make_fallback_request = true;
-                        return;
-                    }
-                    if (!maybe_result->is_string()) {
-                        log::warning(
-                                logcat,
-                                "Failed to parse contract node list response for L2 height {}: "
-                                "expected a string, got: {}",
-                                purge_height,
-                                maybe_result->dump());
-                        if (!curr_height_fallback)
-                            make_fallback_request = true;
-                        return;
-                    }
-
-                    auto result_hex = maybe_result->get<std::string_view>();
-                    std::vector<std::pair<uint64_t, bls_public_key>> result;
-                    bool failed = false;
+    provider->callReadFunctionAsync(
+            core.get_net_config().ETHEREUM_REWARDS_CONTRACT,
+            "0x{:x}"_format(contract::call::ServiceNodeRewards_allServiceNodeIDsV2),
+            [this, purge_height, curr_height_fallback](ethyl::Provider::json_response response) {
+                std::optional<std::unordered_set<crypto::public_key>> in_contract_ed25519;
+                if (auto* result = std::get_if<nlohmann::json>(&response)) {
                     try {
-                        result = RewardsContract::parse_all_service_node_ids(result_hex);
+                        if (!result->is_string())
+                            throw std::invalid_argument{
+                                    "expected a string, got: {}"_format(result->dump())};
+                        auto& ed25519 = in_contract_ed25519.emplace();
+                        for (const auto& node : RewardsContract::parse_all_service_node_ids_v2(
+                                     result->get<std::string_view>()))
+                            ed25519.insert(node.ed25519_pubkey);
                     } catch (const std::exception& e) {
                         log::warning(
                                 logcat,
-                                "Failed to parse service node id list from contract for L2 height "
-                                "{}: {}",
+                                "Failed to parse allServiceNodeIDsV2 response for L2 height {}: "
+                                "{}",
                                 purge_height,
                                 e.what());
-                        failed = true;
+                        return finish_purge_list_update(
+                                purge_height, curr_height_fallback, std::nullopt);
                     }
+                } else if (auto* error = std::get_if<ethyl::Provider::JsonRpcError>(&response);
+                           error && error->is_execution_reverted()) {
+                    log::debug(
+                            logcat,
+                            "Rewards contract has no allServiceNodeIDsV2 at L2 height {}; using "
+                            "allServiceNodeIDs",
+                            purge_height);
+                } else {
+                    log::warning(
+                            logcat,
+                            "Failed to fetch contract node list (allServiceNodeIDsV2) for L2 "
+                            "height {}{}",
+                            purge_height,
+                            error ? ": {}"_format(error->message) : "");
+                    return finish_purge_list_update(
+                            purge_height, curr_height_fallback, std::nullopt);
+                }
+                update_purge_list_bn254(
+                        purge_height, curr_height_fallback, std::move(in_contract_ed25519));
+            },
+            "0x{:x}"_format(purge_height));
+}
 
-                    if (!failed) {
-                        purge_state.in_contract.clear();
-                        for (const auto& [id, blspk] : result)
-                            purge_state.in_contract.insert(blspk);
-
-                        purge_state.latest_height = purge_height;
-
-                        log::debug(
+void L2Tracker::update_purge_list_bn254(
+        uint64_t purge_height,
+        bool curr_height_fallback,
+        std::optional<std::unordered_set<crypto::public_key>> in_contract_ed25519) {
+    provider->callReadFunctionAsync(
+            core.get_net_config().ETHEREUM_REWARDS_CONTRACT,
+            "0x{:x}"_format(contract::call::ServiceNodeRewards_allServiceNodeIDs),
+            [this, purge_height, curr_height_fallback, ed25519 = std::move(in_contract_ed25519)](
+                    ethyl::Provider::json_response response) mutable {
+                std::unordered_set<bls_public_key> bn254;
+                if (auto* result = std::get_if<nlohmann::json>(&response)) {
+                    try {
+                        if (!result->is_string())
+                            throw std::invalid_argument{
+                                    "expected a string, got: {}"_format(result->dump())};
+                        for (const auto& [id, blspk] : RewardsContract::parse_all_service_node_ids(
+                                     result->get<std::string_view>()))
+                            bn254.insert(blspk);
+                    } catch (const std::exception& e) {
+                        log::warning(
                                 logcat,
-                                "purge node list update completed for L2 height {} with {} "
-                                "contract nodes",
+                                "Failed to parse allServiceNodeIDs response for L2 height {}: {}",
                                 purge_height,
-                                purge_state.in_contract.size());
-
-                        generate_purge_transactions();
-                    } else {
-                        if (!curr_height_fallback) {
-                            // We failed to get the target height, so lets retry using the current
-                            // height (perhaps the target is too old for the Arb node to have
-                            // available).  As per above, we won't initiate purges for such data,
-                            // but we'll still be able to confirm/deny them.
-                            log::info(
-                                    logcat,
-                                    "service node list for purge checks @ {} failed; retrying "
-                                    "at current height {}",
-                                    purge_height,
-                                    state.latest_height);
-                            make_fallback_request = true;
-                        } else {
-                            // We got an error *twice*, which indicates some error with our L2
-                            // provider.  We clear the node list, rather than keeping an old, stale
-                            // one that might lead us to incorrectly purge new nodes based on
-                            // data that is too old.
-                            purge_state.in_contract.clear();
-                            log::warning(
-                                    logcat,
-                                    "Unexpected service node list retrieval result for SN purge "
-                                    "checks failed (twice): {}",
-                                    maybe_result->dump());
-                        }
+                                e.what());
+                        return finish_purge_list_update(
+                                purge_height, curr_height_fallback, std::nullopt);
                     }
-                },
+                } else if (auto* error = std::get_if<ethyl::Provider::JsonRpcError>(&response);
+                           error && error->is_execution_reverted() && ed25519) {
+                    // The contract has switched to BLS12-381 keys, and so has no BN254 keys to
+                    // list; the Ed25519 list is all there is.
+                } else {
+                    log::warning(
+                            logcat,
+                            "Failed to fetch contract node list (allServiceNodeIDs) for L2 height "
+                            "{}{}",
+                            purge_height,
+                            error ? ": {}"_format(error->message) : "");
+                    return finish_purge_list_update(
+                            purge_height, curr_height_fallback, std::nullopt);
+                }
+                finish_purge_list_update(
+                        purge_height,
+                        curr_height_fallback,
+                        std::make_pair(std::move(bn254), std::move(ed25519)));
+            },
+            "0x{:x}"_format(purge_height));
+}
 
-                "0x{:x}"_format(purge_height));
-    } else {
-        lock.unlock();
-        update_done();
+// Applies the result of a purge list update, or with nullopt, handles its failure: by retrying at
+// the current height (where an L2 provider without the history of the target height can answer),
+// or, if that is what failed, by clearing the node lists, rather than keeping a stale list that
+// could make us purge new nodes based on data that is too old.
+void L2Tracker::finish_purge_list_update(
+        uint64_t purge_height,
+        bool curr_height_fallback,
+        std::optional<std::pair<
+                std::unordered_set<eth::bls_public_key>,
+                std::optional<std::unordered_set<crypto::public_key>>>> lists) {
+    if (!lists && !curr_height_fallback) {
+        log::info(
+                logcat,
+                "service node list for purge checks @ {} failed; retrying at the current height",
+                purge_height);
+        return update_purge_list(true);
     }
+
+    {
+        auto locks = tools::unique_locks(mutex, core.blockchain, core.mempool);
+        if (!lists) {
+            log::warning(
+                    logcat,
+                    "Service node list retrieval for SN purge checks failed (twice); clearing the "
+                    "contract node list");
+            purge_state.in_contract.clear();
+            purge_state.in_contract_ed25519.reset();
+        } else {
+            purge_state.in_contract = std::move(lists->first);
+            purge_state.in_contract_ed25519 = std::move(lists->second);
+            purge_state.latest_height = purge_height;
+
+            log::debug(
+                    logcat,
+                    "purge node list update completed for L2 height {} with {} contract nodes{}",
+                    purge_height,
+                    purge_state.in_contract_ed25519 ? purge_state.in_contract_ed25519->size()
+                                                    : purge_state.in_contract.size(),
+                    purge_state.in_contract_ed25519 ? "" : " (BN254 keys)");
+
+            generate_purge_transactions();
+        }
+    }
+    update_done();
 }
 
 void L2Tracker::update_done(bool complete) {
@@ -847,12 +894,11 @@ void L2Tracker::add_to_mempool(const event::StateChangeVariant& tx_variant) {
 
     std::visit(
             [&tx]<typename T>(const T& arg) {
-                if constexpr (!std::is_same_v<T, std::monostate>) {
+                if constexpr (!std::is_same_v<T, std::monostate>)
                     tx.type = arg.txtype;
-                    add_l2_event_to_tx_extra(tx.extra, arg);
-                }
             },
             tx_variant);
+    add_l2_event_to_tx_extra(tx.extra, tx_variant);
     const size_t tx_weight = get_transaction_weight(tx);
     const crypto::hash tx_hash = get_transaction_hash(tx);
     tx_verification_context tvc = {};
@@ -957,12 +1003,12 @@ uint64_t L2Tracker::get_safe_height() const {
                  : state.latest_height - config.L2_TRACKER_SAFE_BLOCKS;
 }
 
-void L2Tracker::get_non_signers(
-        std::unordered_set<bls_public_key> bls_public_keys,
-        std::function<void(std::optional<NonSigners>)> callback) {
+void L2Tracker::get_all_service_node_ids_v2(
+        std::optional<uint64_t> height,
+        std::function<void(std::optional<ServiceNodeIDsV2>, bool)> callback) {
     if (!rewards_contract)
-        throw std::runtime_error{"Cannot retrieve non-signers without an L2 provider"};
-    rewards_contract->get_non_signers(std::move(bls_public_keys), std::move(callback));
+        throw std::runtime_error{"Cannot retrieve all service nodes without an L2 provider"};
+    rewards_contract->all_service_node_ids_v2(height, std::move(callback));
 }
 
 void L2Tracker::get_all_service_node_ids(
@@ -978,6 +1024,13 @@ std::optional<bool> L2Tracker::is_in_contract(const eth::bls_public_key& pubkey)
     if (purge_state.in_contract.empty())
         return std::nullopt;
     return purge_state.in_contract.count(pubkey);
+}
+
+std::optional<bool> L2Tracker::is_in_contract(const crypto::public_key& sn_pubkey) const {
+    std::shared_lock lock{mutex};
+    if (!purge_state.in_contract_ed25519 || purge_state.in_contract_ed25519->empty())
+        return std::nullopt;
+    return purge_state.in_contract_ed25519->count(sn_pubkey);
 }
 
 std::unordered_set<eth::bls_public_key> L2Tracker::all_contract_pubkeys() const {
@@ -1000,45 +1053,42 @@ void L2Tracker::enable_proxy(oxenmq::OxenMQ& omq, std::filesystem::path whitelis
     l2_proxy = std::make_unique<L2Proxy>(omq, *this, std::move(whitelist));
 }
 
-bool L2Tracker::get_vote_for(const event::NewServiceNodeV2& reg) const {
-    std::shared_lock lock{mutex};
-    return state.recent_regs.contains(reg);
-}
-bool L2Tracker::get_vote_for(const event::ServiceNodeExit& exit) const {
-    std::shared_lock lock{mutex};
-    return state.recent_exits.contains(exit);
-}
-bool L2Tracker::get_vote_for(const event::ServiceNodeExitRequest& unlock) const {
-    std::shared_lock lock{mutex};
-    return state.recent_unlocks.contains(unlock);
-}
-bool L2Tracker::get_vote_for(const event::StakingRequirementUpdated& req_change) const {
-    std::shared_lock lock{mutex};
-    return state.recent_req_changes.contains(req_change);
-}
 bool L2Tracker::get_vote_for(const event::ServiceNodePurge& purge) const {
-    // This works a little differently from votes for real L2 events, above: unlike real events,
-    // there isn't an L2 authority that we are confirming, but rather this is an oxen-generated
-    // event that we either agree or disagree with.
+    // This works a little differently from votes for real L2 events: unlike real events, there
+    // isn't an L2 authority that we are confirming, but rather this is an oxen-generated event that
+    // we either agree or disagree with.
     auto locks = tools::shared_locks(mutex, core.blockchain);
-    return is_node_purgeable(purge.bls_pubkey);
+    auto pk = core.service_node_list.find_public_key(purge.bls_pubkey);
+    return pk && is_node_purgeable(pk);
 }
-bool L2Tracker::is_node_purgeable(const bls_public_key& bls_pubkey) const {
-    if (purge_state.in_contract.empty())
+bool L2Tracker::get_vote_for(const event::ServiceNodePurgeV2& purge) const {
+    auto locks = tools::shared_locks(mutex, core.blockchain);
+    return is_node_purgeable(purge.sn_pubkey);
+}
+bool L2Tracker::get_vote_for(const event::BLS381Activated& activation) const {
+    {
+        std::shared_lock lock{mutex};
+        if (!state.recent<event::BLS381Activated>().contains(activation))
+            return false;
+    }
+    return core.service_node_list.all_registered_have_bls381_key();
+}
+bool L2Tracker::is_node_purgeable(const crypto::public_key& sn_pubkey) const {
+    if (!purge_state.has_node_list())
         return false;  // we've somehow failed to get any node list
 
-    if (purge_state.in_contract.count(bls_pubkey))
-        return false;  // something changed, and the node is in the contract now
-
-    auto pk = core.service_node_list.find_public_key(bls_pubkey);
-    if (!pk)
-        return false;  // Doesn't exist on the oxen side anymore
-
     std::optional<uint64_t> reg_height;
-    core.service_node_list.if_service_node(
-            pk, [&](const auto& info) { reg_height = info.registration_height; });
+    bls_public_key bls_pubkey{};
+    core.service_node_list.if_service_node(sn_pubkey, [&](const auto& info) {
+        reg_height = info.registration_height;
+        bls_pubkey = info.bls_public_key;
+    });
     if (!reg_height)
         return false;  // Not a registered service node
+
+    if (purge_state.in_contract_ed25519 ? purge_state.in_contract_ed25519->count(sn_pubkey)
+                                        : !bls_pubkey || purge_state.in_contract.count(bls_pubkey))
+        return false;  // something changed, and the node is in the contract now
 
     if (*reg_height + core.get_net_config().L2_NODE_LIST_PURGE_MIN_OXEN_AGE >=
         core.blockchain.get_current_blockchain_height())

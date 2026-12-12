@@ -18,7 +18,12 @@ struct LogEntry;
 
 namespace eth {
 
-event::StateChangeVariant get_log_event(uint64_t chain_id, const ethyl::LogEntry& log);
+// Parses an L2 log of the rewards contract into the oxend event that it gives rise to, or returns
+// std::monostate if the log is not of an event that oxend tracks.  `hf_version` is the current hard
+// fork, which decides the event type of a staking requirement change.  Throws if the log is of a
+// tracked event but its data is invalid.
+event::StateChangeVariant get_log_event(
+        uint64_t chain_id, const ethyl::LogEntry& log, cryptonote::hf hf_version);
 inline bool is_state_change(const event::StateChangeVariant& v) {
     return v.index() > 0;
 }
@@ -36,16 +41,19 @@ struct ContractServiceNode {
     size_t contributorsSize;
 };
 
-struct NonSigners {
-    // List of non-signer contract IDs to submit with the contract
-    std::vector<uint64_t> missing_ids;
-
-    // List of provided BLS pubkeys that are *not* in the contract and so should be removed
-    // before submitting to the contract.
-    std::unordered_set<bls_public_key> unwanted;
-};
-
 using ServiceNodeIDs = std::vector<std::pair<uint64_t, bls_public_key>>;
+
+// A node in the result of the contract's `allServiceNodeIDsV2()`.
+struct ServiceNodeIDV2 {
+    uint64_t id;
+    crypto::public_key ed25519_pubkey;
+    // The node's BLS12-381 key, compressed; null if the contract has none for it (which can only
+    // be the case before the contract's switch to BLS12-381).
+    bls381_public_key bls381_pubkey;
+
+    bool operator==(const ServiceNodeIDV2&) const = default;
+};
+using ServiceNodeIDsV2 = std::vector<ServiceNodeIDV2>;
 
 class RewardsContract {
   public:
@@ -54,17 +62,12 @@ class RewardsContract {
 
     std::string_view address() const { return contract_address; }
 
-    // Initiates a L2 request for all current service nodes and, when the request completes, fires
-    // the callback with two vectors: the first is the contract ID of any contract nodes not present
-    // in `bls_public_keys` (i.e. missing signatures) to be submitted as part of the contract call;
-    // the second is the set of input pubkeys that were not found in the contract (i.e. proposed
-    // signers that shouldn't be signers at all) that should be removed from the aggregate signature
-    // before submission to the contract.
-    void get_non_signers(
-            std::unordered_set<bls_public_key> bls_public_keys,
-            std::function<void(std::optional<NonSigners>)> callback);
-
     static ServiceNodeIDs parse_all_service_node_ids(std::string_view call_result_hex);
+
+    // Parses the result of the contract's `allServiceNodeIDsV2()`, returning the contract ID,
+    // Ed25519 pubkey and BLS12-381 key of each node.  Throws if the result is not a valid encoding,
+    // or if a key is neither all zeros nor a valid BLS12-381 public key.
+    static ServiceNodeIDsV2 parse_all_service_node_ids_v2(std::string_view call_result_hex);
 
     // Executes `allServiceNodeIDs` on the smart contract and retrieve all the BLS public keys and
     // the ID allocated for each key in the contract.  Asynchronous; invokes the given callback when
@@ -72,6 +75,14 @@ class RewardsContract {
     void all_service_node_ids(
             std::optional<uint64_t> block_number,
             std::function<void(std::optional<ServiceNodeIDs>)> callback);
+
+    // Executes `allServiceNodeIDsV2` on the smart contract.  Asynchronous; invokes the given
+    // callback when the result completes, with the nodes, or with nullopt on error.  The error is
+    // `unsupported` (true) if the call reverted, as it does on a contract that has not been
+    // upgraded for BLS12-381.
+    void all_service_node_ids_v2(
+            std::optional<uint64_t> block_number,
+            std::function<void(std::optional<ServiceNodeIDsV2> nodes, bool unsupported)> callback);
 
   private:
     std::string contract_address;

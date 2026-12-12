@@ -276,6 +276,26 @@ struct GET_HEIGHT : PUBLIC, LEGACY, NO_ARGS {
 ///         be a primary wallet address, wallet subaddress, or a plain public key.
 ///       - `backup_owner` -- an optional backup owner who also has permission to edit the
 ///         record.
+///     - For an L2 event transaction, `type` names the event and the other keys are its fields.
+///       Every one has `l2_height`, the height of the L2 block that the event is from; the others
+///       are, for each `type`:
+///       - `ethereum_new_service_node_v2`: `service_node_pubkey`, `bls_pubkey` (BN254), `signature`
+///         (Ed25519), `fee` (in hundredths of a percent) and `contributors` (each with `address`,
+///         `beneficiary` and `amount`).
+///       - `ethereum_new_service_node_v3`: as `ethereum_new_service_node_v2`, but with
+///         `bls381_pubkey` (the node's BLS12-381 pubkey) in place of `bls_pubkey`.
+///       - `ethereum_service_node_exit_request`: `bls_pubkey`.
+///       - `ethereum_service_node_exit_request_v2`: `service_node_pubkey`.
+///       - `ethereum_service_node_exit`: `bls_pubkey`, `returned_amount`.
+///       - `ethereum_service_node_exit_v2`: `service_node_pubkey`, `returned_amount`.
+///       - `ethereum_staking_requirement_update` and `ethereum_staking_requirement_update_v2`:
+///         `staking_requirement`.
+///       - `ethereum_service_node_purge`: `bls_pubkey`.
+///       - `ethereum_service_node_purge_v2`: `service_node_pubkey`.
+///       - `ethereum_bls381_pubkeys_loaded`: `bls381_pubkeys`, a list of the loaded keys, each
+///         with `service_node_pubkey` and `bls381_pubkey`.
+///       - `ethereum_bls381_activated`: `total_nodes`, the number of nodes in the contract when it
+///         switched to BLS12-381 keys.
 ///   - `stake_amount` -- Set to the calculated transaction stake amount (only applicable if the
 ///     transaction is a service node registration or stake).
 /// - `mempool_key_images` -- dict of spent key images of mempool transactions.  Only included
@@ -1812,6 +1832,8 @@ struct GET_SERVICE_NODE_REGISTRATION_CMD : RPC_COMMAND {
 /// - `service_node_x25519_pubkey` -- The daemon's x25519 auxiliary public key.
 /// - `service_node_bls_pubkey` -- The daemon's BLS auxiliary public key.  Will be omitted if not
 ///   running as a service node.
+/// - `service_node_bls381_pubkey` -- The daemon's BLS12-381 public key.  Will be omitted if not
+///   running as a service node.
 /// - `is_service_node` -- true/false indicating whether this daemon is configured and running in
 ///   service node mode.
 struct GET_SERVICE_KEYS : NO_ARGS {
@@ -2022,6 +2044,15 @@ struct GET_SERVICE_PRIVKEYS : NO_ARGS {
 ///     the `service_node_pubkey`.
 ///   - `pubkey_x25519` -- The service node's x25519 public key for auxiliary services (mainly
 ///     used for `quorumnet_port` and the `storage_lmq_port` OxenMQ encrypted connections).
+///   - `pubkey_bls381` -- The service node's BLS12-381 public key: the key that the rewards
+///     contract has for the node, once oxend has recorded it (from the contract's loading of the
+///     keys of existing nodes, or from the registration of a new node), and otherwise the key from
+///     its last uptime proof.  Omitted if the node has neither.
+///   - `pubkey_bls381_uncompressed` -- The same key as its 96-byte X || Y coordinates, the form in
+///     which the rewards contract holds it.
+///   - `pubkey_bls381_proofonly` -- Set to `true` when `pubkey_bls381` is the key from the node's
+///     last uptime proof because no key from the rewards contract has been recorded for it.
+///     Omitted otherwise.
 ///   - `last_uptime_proof` -- The last time we received an uptime proof for this service node from
 ///     the network, in unix epoch time.  0 if we have never received one.
 ///   - `storage_server_reachable` -- True if this storage server is currently passing tests for the
@@ -2105,6 +2136,29 @@ struct GET_SERVICE_NODES : PUBLIC {
     } request;
 };
 
+/// RPC: service_node/get_all_uptime_proofs
+///
+/// Retrieves the latest uptime proof of every service node exactly as this daemon received it, so
+/// that the proofs, and the keys and signatures they carry, can be verified offline (such as with
+/// `oxen-bls --verify-bls-proofs-file`).  This is only available from a daemon started with
+/// `--keep-uptime-proofs`; any other daemon returns an error.
+///
+/// Inputs: none.
+///
+/// Outputs:
+/// - `status` -- generic RPC error code; "OK" means the request was successful.
+/// - `proofs` -- list of the latest proofs of the registered, fully funded service nodes and of the
+///   recently removed ones.  The recently removed nodes are included because they are still in the
+///   rewards contract until they exit, and the contract can only switch to BLS12-381 keys once it
+///   has a key for every node it holds, which these proofs are the source of.  A node is missing
+///   from the list until this daemon, running with `--keep-uptime-proofs`, receives a proof from
+///   it.  Each element is a dict containing:
+///   - `pubkey_ed25519` -- the service node's Ed25519 public key.
+///   - `pubkey_bls381` -- the service node's BLS12-381 public key, as given in the proof.  Omitted
+///     if the proof does not include one.
+///   - `proof` -- the bt-encoded proof.
+///   - `ed_sig` -- the Ed25519 signature sent alongside the proof.  Omitted from hard fork 23 on,
+///     when proofs are sent without one.
 struct GET_ALL_UPTIME_PROOFS : PUBLIC, NO_ARGS {
     static constexpr auto names() { return NAMES("get_all_uptime_proofs"); }
 };
@@ -2150,7 +2204,9 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 /// - `registrations` -- array of unconfirmed registration events.  Once confirmed, these
 ///   will become new active Oxen service nodes.  Each element is a dict containing fields:
 ///   - `sn_pubkey` -- the service node pubkey of the registration.
-///   - `bls_pubkey` -- the BLS pubkey of the registration.
+///   - `bls_pubkey` -- the BN254 pubkey of a registration with a BN254 key.
+///   - `bls381_pubkey` -- the BLS12-381 pubkey of a registration with a BLS12-381 key, which the
+///     rewards contract emits instead once it has switched to BLS12-381 keys.
 ///   - `signature` -- the Oxen Ed25519 signature (i.e. signed by the sn_pubkey) of the
 ///     registration.  (Note that this is note the same as the BLS signature, which is verified in
 ///     the contract and not observed by the Oxen chain).
@@ -2164,14 +2220,16 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 /// - `unlocks` -- array of mined but not yet confirmed exit requests.  Once confirmed, these
 ///   will initiate the unlock timer after which the service node leaves active duty and can be
 ///   redeemed.  Fields:
-///   - `bls_pubkey` -- BLS pubkey of the node to start unlocking
+///   - `bls_pubkey` -- BLS pubkey of the node to start unlocking; for an exit request from after
+///     the rewards contract's switch to BLS12-381 keys, `sn_pubkey` is given instead.
 ///   - SN info (see below)
 ///   - common fields (see below)
 ///
 /// - `exits`, `liquidations` -- array of exits and liquidations, respectively, arriving from the L2
 ///   communicating service nodes that have been removed from the contract.  Once confirmed, these
 ///   also remove and unlock contributors' stakes.  Each element contains fields:
-///   - `bls_pubkey` -- BLS pubkey of the node removed from the smart contract
+///   - `bls_pubkey` -- BLS pubkey of the node removed from the smart contract; for an exit from
+///     after the rewards contract's switch to BLS12-381 keys, `sn_pubkey` is given instead.
 ///   - `returned_amount` -- amount of SESH that is returned to contributors.  For normal unlocks
 ///     (i.e. nodes that completed an unlock without getting deregistered) this is the full service
 ///     node stake; for deregistrations this will have a small penalty removed (which is incurred by
@@ -2184,8 +2242,22 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///   are typically only the result of some adverse network event (such as an L2 rollback) and serve
 ///   to let oxend sync the network state with what exists in the contract.  Each element contains
 ///   fields:
-///   - `bls_pubkey` -- the BLS pubkey that exists in oxend, but not in the contract.
+///   - `bls_pubkey` -- the BLS pubkey that exists in oxend, but not in the contract; from hard fork
+///     23, purges name the node by `sn_pubkey` instead.
 ///   - SN info (see below)
+///   - common fields (see below)
+///
+/// - `bls381_pubkeys_loaded` -- array of the loadings of service nodes' BLS12-381 pubkeys into the
+///   rewards contract, which oxend records for the registered and recently removed nodes that they
+///   name.  Each element contains fields:
+///   - `pubkeys` -- the loaded keys, each a dict of `service_node_pubkey` and `bls381_pubkey`.
+///   - common fields (see below)
+///
+/// - `bls381_activations` -- array of the rewards contract's switch from BN254 to BLS12-381 keys
+///   (and of repeats of the event after the switch).  Each element contains fields:
+///   - `total_nodes` -- the number of nodes in the contract when it emitted the event.
+///   - `all_have_bls381_pubkeys` -- true if every registered service node has a recorded BLS12-381
+///     pubkey, which is required for the switch to be confirmed.
 ///   - common fields (see below)
 ///
 /// - `staking_requirement_updates` -- array of staking requirement changes; these are emitted in
@@ -2197,12 +2269,12 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///     the rpc call), in atomic SESH.
 ///   - common fields (see below)
 ///
-/// - SN info fields, included for events including a BLS public key (basically everything except
-///   staking requirement update events), will attempt a lookup of the public key in the registered
-///   and recently removed oxen service node lists.  If a registered node is found then a key
-///   `registered` is included with a value set to the same info as returned by `get_service_nodes`.
-///   If a matching recently removed node is found then `recently_removed` will be set to a dict
-///   containing fields:
+/// - SN info fields, included for events that name a service node (basically everything except
+///   staking requirement updates and the BLS12-381 key loadings and activations), will attempt a
+///   lookup of the node in the registered and recently removed oxen service node lists.  If a
+///   registered node is found then a key `registered` is included with a value set to the same info
+///   as returned by `get_service_nodes`. If a matching recently removed node is found then
+///   `recently_removed` will be set to a dict containing fields:
 ///   - `height` -- the (Oxen) height at which the service node left registered status.
 ///   - `liquidation_height` -- the (Oxen) height at which the Oxen network will begin allowing
 ///     liquidation signatures (to allow liquidation via the smart contract).
@@ -2214,7 +2286,8 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///
 /// - Common fields included in all of the above entries:
 ///   - `chain_id` -- the ethereum chain ID of the L2 network from which this pending state chain
-///     arrived.
+///     arrived.  Only the events from before the rewards contract's switch to BLS12-381 keys carry
+///     it; it is omitted for the others.
 ///   - `l2_height` -- the height on the L2 network which contained this state change.
 ///   - `height` -- the Oxen chain height when this transaction was first mined.  Will be 0 if
 ///     this event is a mempool event (for `include_mempool` requests).
@@ -2502,6 +2575,106 @@ struct BLS_REWARDS_REQUEST : PUBLIC {
     } request;
 };
 
+/// RPC: service_node/bls381_rewards_request
+///
+/// Asks the service nodes to sign, with their BLS12-381 keys, the lifetime rewards of an address,
+/// and returns the aggregate signature in the form that the rewards contract's BLS12-381
+/// `updateRewardsBalance` takes.  This signs the *lifetime earnings* of the address, not the
+/// payable amount: the contract tracks how much has already been paid, and pays the difference.
+///
+/// The registered service nodes that have a BLS12-381 key recorded from the contract are asked,
+/// and each signature is verified under that key.  The signatures are then matched with the
+/// contract's node list (from its `allServiceNodeIDsV2()`): a contract node counts as a signer only
+/// if the node with its Ed25519 pubkey signed and the key the signature was verified under is the
+/// contract's key for it.  Signatures from any other node are left out of the aggregate.
+///
+/// This works whether or not the contract's switch to BLS12-381 has been confirmed (before the
+/// switch it shows whether the keys loaded into the contract give a signature that the contract
+/// would accept), but needs a contract with `allServiceNodeIDsV2()`, and an oxend with its own L2
+/// provider.
+///
+/// Inputs:
+///
+/// - `address` -- the address whose lifetime rewards to sign.
+/// - `height` -- the block height of the rewards, or, if 0 or negative, a height relative to the
+///   current top block (as known by *this* node): 0 is the top block, -1 the block before it.  The
+///   default is -1, which is recommended because a node that has not yet received the newest block
+///   cannot sign its rewards.  Nodes keep the rewards of only the most recent few blocks.
+///
+/// Outputs:
+///
+/// - `status` -- generic RPC error code; "OK" means the request was successful.
+/// - `address` -- the address whose rewards were signed.
+/// - `amount` -- the lifetime rewards of the address, in atomic SESH.
+/// - `height` -- the block height of the rewards.
+/// - `message` -- the bytes that the nodes signed: the L2 chain ID (32 bytes, big-endian), the
+///   rewards contract address (20 bytes), the address (20 bytes) and the amount (32 bytes,
+///   big-endian).
+/// - `signature` -- the aggregate BLS12-381 signature, as the 192 bytes of its uncompressed
+///   coordinates (X.c1, X.c0, Y.c1, Y.c0, 48 bytes each), which is the `blsSignature` argument of
+///   `updateRewardsBalance`.
+/// - `aggregate_pubkey` -- the aggregate of the signers' BLS12-381 keys, as the 96 bytes of its
+///   uncompressed coordinates (X, Y).  The contract does not take it: it is the contract's
+///   `bls381AggregatePubkey()` less the keys of the non-signers, and can be checked against that.
+/// - `non_signer_indices` -- the contract IDs of the nodes that did not sign, which is the `ids`
+///   argument of `updateRewardsBalance`.
+///
+/// Binary values are hex for a JSON request, and bytes for a bt-encoded one.
+struct BLS381_REWARDS_REQUEST : PUBLIC {
+    static constexpr auto names() { return NAMES("bls381_rewards_request"); }
+
+    struct request_parameters {
+        eth::address address;
+        int64_t height = -1;
+    } request;
+};
+
+/// RPC: service_node/bls381_exit_request
+///
+/// Asks the service nodes to sign, with their BLS12-381 keys, the exit or the liquidation of a node
+/// from the rewards contract, and returns the aggregate signature in the form that the contract's
+/// BLS12-381 `exitBLSPublicKeyWithSignature` and `liquidateBLSPublicKeyWithSignature` take.  The
+/// nodes are asked, and their signatures matched with the contract, as for
+/// `bls381_rewards_request`, and the same requirements apply.
+///
+/// Each node only signs if, by its own state, the node to remove is removable (for an exit) or
+/// liquidatable (for a liquidation): it is in the recently removed list (and, for a liquidation,
+/// past its liquidation height), or it is in the contract (as its L2 tracker last fetched the
+/// contract's node list) but neither registered nor the subject of a pending registration.
+///
+/// Inputs:
+///
+/// - `pubkey` -- the Ed25519 service node pubkey of the node to remove.
+/// - `liquidate` -- required: true for a liquidation, false for an exit.  An exit is available to
+///   a node that has left the network; a liquidation pays the wallet that submits it a share of
+///   the operator's stake, and is only available once the node may be liquidated.
+///
+/// Outputs:
+///
+/// - `status` -- generic RPC error code; "OK" means the request was successful.
+/// - `pubkey` -- the Ed25519 service node pubkey of the node to remove.
+/// - `timestamp` -- the unix time in the signed message, which the contract checks has not
+///   expired.
+/// - `message` -- the bytes that the nodes signed: the L2 chain ID (32 bytes, big-endian), the
+///   rewards contract address (20 bytes), the pubkey (32 bytes) and the timestamp (32 bytes,
+///   big-endian).
+/// - `signature` -- the aggregate BLS12-381 signature, as the 192 bytes of its uncompressed
+///   coordinates (X.c1, X.c0, Y.c1, Y.c0, 48 bytes each), which is the `blsSignature` argument.
+/// - `aggregate_pubkey` -- the aggregate of the signers' BLS12-381 keys, as the 96 bytes of its
+///   uncompressed coordinates (X, Y); see `bls381_rewards_request`.
+/// - `non_signer_indices` -- the contract IDs of the nodes that did not sign, which is the `ids`
+///   argument.
+///
+/// Binary values are hex for a JSON request, and bytes for a bt-encoded one.
+struct BLS381_EXIT_REQUEST : PUBLIC {
+    static constexpr auto names() { return NAMES("bls381_exit_request"); }
+
+    struct request_parameters {
+        crypto::public_key pubkey;
+        bool liquidate;
+    } request;
+};
+
 /// RPC: service_node/bls_exit_liquidation_request
 ///
 /// Sends a request out for all nodes to sign a BLS signature that the node with the requested bls
@@ -2572,9 +2745,22 @@ struct BLS_EXIT_LIQUIDATION_REQUEST : PUBLIC {
 /// - `bls_signature` -- A BLS "proof of possession" signature required for adding this SN to the
 ///   contract, signing the operator address and the two public keys (BLS and SN).  This is passed
 ///   to the contract as 4 integers, in the serviceNodeParams.sigs0 through .sigs3 parameters.
-/// - `operator_address` -- The operator's ethereum wallet address.  The BLS signature returned by
-///   this request will only be usable for a registration that has this address listed as the
-///   operator.
+/// - `bls381_pubkey` -- The node's BLS12-381 public key, for registration with the updated rewards
+///   contract, which takes it in place of `bls_pubkey`.  This is the affine coordinates X and Y of
+///   the key's point, each a 48-byte big-endian integer, concatenated (96 bytes).
+/// - `bls381_signature` -- A BLS12-381 "proof of possession" signature, for registration with the
+///   updated rewards contract, which takes it in place of `bls_signature`.  It signs the
+///   concatenation of the network's chain id (as a 32-byte big-endian integer), the rewards
+///   contract address, `bls381_pubkey`, the operator address and the service node's Ed25519
+///   pubkey, using the domain separation tag
+///   `SessionSN-Registration-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_`.  It is given as the affine
+///   coordinates of the signature's point in the order of the standard uncompressed serialization,
+///   X.c1, X.c0, Y.c1, Y.c0, each a 48-byte big-endian integer, concatenated (192 bytes).
+/// - `service_node_signature_v2` -- This service node's Ed25519 signature of its Ed25519 pubkey
+///   followed by `bls381_pubkey` (64 bytes), for registration with the updated rewards contract.
+/// - `operator_address` -- The operator's ethereum wallet address.  The `bls_signature` and
+///   `bls381_signature` returned by this request are only usable for a registration that has this
+///   address listed as the operator.
 struct CONTRACT_REGISTRATION : RPC_COMMAND {
     static constexpr auto names() { return NAMES("contract_registration"); }
 
@@ -3051,6 +3237,8 @@ using core_rpc_types = tools::type_list<
         BLS_REWARDS_REQUEST,
         BLS_EXIT_LIQUIDATION_LIST,
         BLS_EXIT_LIQUIDATION_REQUEST,
+        BLS381_REWARDS_REQUEST,
+        BLS381_EXIT_REQUEST,
         CONTRACT_REGISTRATION,
         GET_SERVICE_NODE_REGISTRATION_CMD,
         GET_SERVICE_NODE_REGISTRATION_CMD_RAW,
