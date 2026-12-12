@@ -72,22 +72,13 @@ def build_opts(cmake, run_tests):
 # fetches the repository at depth 1 with the submodules .woodpecker/conf/clone.yaml doesn't skip,
 # and a build can skip more of them: googletest is only used by the tests, and libuv only by Windows
 # and macOS builds.
-#
-# A package built from the stable branch is named with `git describe --tags`, which needs the full
-# history and the tags, so on that branch a packaging build asks for them.  Every other package is
-# named after its release tag or commit, which a depth-1 checkout has.
-def clone_settings(opts, libuv, package, on_stable):
-    settings = {}
+def clone_settings(opts, libuv):
     skip = []
     if not opts["BUILD_TESTS"]:
         skip.append("/external/googletest")
     if not libuv:
         skip.append("/external/libuv")
-    if skip:
-        settings["skip"] = skip
-    if package and on_stable:
-        settings["shallow"] = False
-    return settings
+    return {"skip": skip} if skip else {}
 
 # The commands, run from the top of the checkout, that configure and build in build/, check that
 # oxend starts, run the test suite if wanted, and then run `package`.
@@ -142,7 +133,6 @@ def linux(
         windows = False,  # A Windows cross-compile, whose oxend can't be started to test it
         run_tests = False,  # Runs full test suite
         package = [],
-        on_stable = False,
         jobs = 6):
     image = registry + image
     opts = build_opts(dict({"CMAKE_CXX_FLAGS": "-fdiagnostics-color=always"}, **cmake), run_tests)
@@ -182,7 +172,7 @@ def linux(
             apt_get + " update",
             apt_get + " install --no-install-recommends -y openssh-client",
         ]))
-    return workflow(name, labels, steps, clone_settings(opts, windows, package, on_stable))
+    return workflow(name, labels, steps, clone_settings(opts, windows))
 
 def clang(version):
     return linux(
@@ -197,7 +187,7 @@ def clang(version):
         },
     )
 
-def macos(name, arch, cmake = {}, run_tests = False, package = [], on_stable = False, jobs = 6):
+def macos(name, arch, cmake = {}, run_tests = False, package = [], jobs = 6):
     opts = build_opts(
         dict({"CMAKE_CXX_FLAGS": "-fcolor-diagnostics", "OXEN_LOGGING_FORCE_SUBMODULES": True}, **cmake),
         run_tests,
@@ -227,7 +217,7 @@ def macos(name, arch, cmake = {}, run_tests = False, package = [], on_stable = F
         name,
         {"platform": "darwin/" + arch, "backend": "local"},
         steps,
-        clone_settings(opts, True, package, on_stable),
+        clone_settings(opts, True),
     )
 
 package_tarxz = [
@@ -237,7 +227,6 @@ package_tarxz = [
 ]
 
 def main(ctx):
-    on_stable = ctx.pipeline.branch == "stable"
     return [
         workflow("lint check", {"platform": "linux/amd64", "backend": "docker"}, [{
             "name": "build",
@@ -274,7 +263,6 @@ def main(ctx):
             deps = static_deps,
             cmake = {"BUILD_STATIC_DEPS": True, "ARCH": "x86-64", "BUILD_TESTS": False, "USE_LTO": True},
             package = package_tarxz,
-            on_stable = on_stable,
         ),
         linux(
             "Static (win64)",
@@ -288,7 +276,6 @@ def main(ctx):
             },
             windows = True,
             package = ["ninja strip_binaries", "ninja create_zip"],
-            on_stable = on_stable,
         ),
 
         macos("macOS (Release, ARM) with tests", "arm64", run_tests = True),
@@ -296,8 +283,8 @@ def main(ctx):
         macos("macOS (Release, Intel) with tests", "amd64", run_tests = True),
         macos("macOS (Static, ARM)", "arm64",
               cmake = {"BUILD_STATIC_DEPS": True, "BUILD_TESTS": False, "USE_LTO": True},
-              package = package_tarxz, on_stable = on_stable),
+              package = package_tarxz),
         macos("macOS (Static, Intel)", "amd64",
               cmake = {"BUILD_STATIC_DEPS": True, "ARCH": "core2", "ARCH_ID": "amd64", "BUILD_TESTS": False, "USE_LTO": True},
-              package = package_tarxz, on_stable = on_stable),
+              package = package_tarxz),
     ]
