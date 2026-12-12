@@ -55,10 +55,6 @@ binaries (`.so`) but not static library archives (`.a`).
 | Doxygen      | any           | NO       | `doxygen`              | `doxygen`    | `doxygen`           | YES      | Documentation      |
 | Graphviz     | any           | NO       | `graphviz`             | `graphviz`   | `graphviz`          | YES      | Documentation      |
 | Qt tools     | 5.x           | NO       | `qttools5-dev`         | `qt5-tools`  | `qt5-linguist`      | YES      | Translations       |
-| libhidapi    | ?             | NO       | `libhidapi-dev`        | `hidapi`     | `hidapi-devel`      | YES      | Hardware wallet    |
-| libusb       | ?             | NO       | `libusb-dev`           | `libusb`     | `libusb-devel`      | YES      | Hardware wallet    |
-| libprotobuf  | ?             | NO       | `libprotobuf-dev`      | `protobuf`   | `protobuf-devel`    | YES      | Hardware wallet    |
-| protoc       | ?             | NO       | `protobuf-compiler`    | `protobuf`   | `protobuf-compiler` | YES      | Hardware wallet    |
 
 
 [1] libboost-all-dev includes a lot of unnecessary packages; see the apt command below for a
@@ -67,7 +63,7 @@ breakdown of the minimum set of required boost packages.
 Install all dependencies at once on Debian/Ubuntu:
 
 ```
-sudo apt update && sudo apt install build-essential cmake pkg-config libboost-all-dev libzmq3-dev libsodium-dev libgmp-dev libzstd-dev libunwind8-dev liblzma-dev libreadline6-dev doxygen graphviz libpgm-dev libsqlite3-dev libcurl4-gnutls-dev libhidapi-dev
+sudo apt update && sudo apt install build-essential cmake pkg-config libboost-all-dev libzmq3-dev libsodium-dev libgmp-dev libzstd-dev libunwind8-dev liblzma-dev libreadline6-dev doxygen graphviz libpgm-dev libsqlite3-dev libcurl4-gnutls-dev
 ```
 
 Install all dependencies at once on macOS with the provided Brewfile:
@@ -135,14 +131,6 @@ Dependencies need to be built with -fPIC. Static libraries usually aren't, so yo
     HAVE_DOT=YES doxygen Doxyfile
     ```
 
-* **Optional**: to build with profiling support set `-D TRACY_ENABLE=ON` on the
-  CMake configuration line. Then compile the profiler located at
-  `external/tracy/profiler` or use a pre-built binary from their Github (as long as the
-  binary's version is forwards/backwards compatible with the submodule version).
-
-  Run the `oxend` and then launch the profiler and connect to the instance
-  on `127.0.0.1` to get profiler timings live as the application runs.
-
 * **Optional**: build with mocknet support with `-D WITH_MOCKNET` which adds an argument to specify
   the height at which the blockchain will fork whereby quorums thereafter are replaced by a set of
   nodes with pre-defined keys.
@@ -191,7 +179,7 @@ application.
 
     ```bash
     pacman -Syu
-    pacman -S autoconf automake git make mingw-w64-x86_64-toolchain mingw-w64-x86_64-cmake mingw-w64-x86_64-boost mingw-w64-x86_64-zeromq mingw-w64-x86_64-libsodium mingw-w64-x86_64-hidapi mingw-w64-x86_64-sqlite3 mingw-w64-x86_64-libtool
+    pacman -S autoconf automake git make mingw-w64-x86_64-toolchain mingw-w64-x86_64-cmake mingw-w64-x86_64-boost mingw-w64-x86_64-zeromq mingw-w64-x86_64-libsodium mingw-w64-x86_64-sqlite3 mingw-w64-x86_64-libtool
     ```
 
 **Building**

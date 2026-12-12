@@ -187,6 +187,13 @@ bool get_oxen_block_reward(
         block_reward_parts& result,
         const oxen_block_reward_context& oxen_context);
 
+// The serialized form of tx_source_entry includes four keys of multisig data, which are always zero
+// now that multisig is no longer supported.  This type stands in for them so that the format stays
+// the same.
+struct unused_multisig_kLRki {
+    rct::key k, L, R, ki;
+};
+
 struct tx_source_entry {
     using output_entry = std::pair<uint64_t, rct::ctkey>;
 
@@ -199,7 +206,6 @@ struct tx_source_entry {
     uint64_t amount;                      // money
     bool rct;                             // true if the output is rct
     rct::key mask;                        // ringct amount mask
-    rct::multisig_kLRki multisig_kLRki;   // multisig info
 
     void push_output(uint64_t idx, const crypto::public_key& k, uint64_t amount) {
         outputs.push_back(
@@ -216,7 +222,8 @@ struct tx_source_entry {
         field(ar, "amount", amount);
         field(ar, "rct", rct);
         field(ar, "mask", mask);
-        field(ar, "multisig_kLRki", multisig_kLRki);
+        unused_multisig_kLRki unused_kLRki{};
+        field(ar, "multisig_kLRki", unused_kLRki);
 
         if (real_output >= outputs.size())
             throw std::invalid_argument{"invalid real_output size"};
@@ -308,7 +315,6 @@ bool construct_tx_with_tx_key(
         const crypto::secret_key& tx_key,
         const std::vector<crypto::secret_key>& additional_tx_keys,
         const rct::RCTConfig& rct_config,
-        rct::multisig_out* msout = NULL,
         bool shuffle_outs = true,
         oxen_construct_tx_params const& tx_params = {});
 bool construct_tx_and_get_tx_key(
@@ -323,7 +329,6 @@ bool construct_tx_and_get_tx_key(
         crypto::secret_key& tx_key,
         std::vector<crypto::secret_key>& additional_tx_keys,
         const rct::RCTConfig& rct_config,
-        rct::multisig_out* msout = NULL,
         oxen_construct_tx_params const& tx_params = {});
 bool generate_output_ephemeral_keys(
         const size_t tx_version,
@@ -387,10 +392,23 @@ void get_block_longhash_reorg(const uint64_t split_height);
 
 }  // namespace cryptonote
 
+BLOB_SERIALIZER(cryptonote::unused_multisig_kLRki);
+
 BOOST_CLASS_VERSION(cryptonote::tx_source_entry, 1)
 BOOST_CLASS_VERSION(cryptonote::tx_destination_entry, 2)
 
 namespace boost::serialization {
+template <class Archive>
+inline void serialize(
+        Archive& a,
+        cryptonote::unused_multisig_kLRki& x,
+        [[maybe_unused]] const boost::serialization::version_type ver) {
+    a & x.k;
+    a & x.L;
+    a & x.R;
+    a & x.ki;
+}
+
 template <class Archive>
 inline void serialize(
         Archive& a, cryptonote::tx_source_entry& x, const boost::serialization::version_type ver) {
@@ -403,7 +421,8 @@ inline void serialize(
     a & x.mask;
     if (ver < 1)
         return;
-    a & x.multisig_kLRki;
+    cryptonote::unused_multisig_kLRki unused_kLRki{};
+    a & unused_kLRki;
     a & x.real_out_additional_tx_keys;
 }
 

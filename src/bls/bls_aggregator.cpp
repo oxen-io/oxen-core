@@ -4,7 +4,6 @@
 #include <common/bigint.h>
 #include <common/guts.h>
 #include <common/string_util.h>
-#include <common/tracy_shim.h>
 #include <crypto/crypto.h>
 #include <cryptonote_core/cryptonote_core.h>
 #include <l2_tracker/contracts.h>
@@ -552,7 +551,6 @@ namespace {
                 std::string_view endpoint,
                 std::string_view message,
                 std::chrono::milliseconds timeout) {
-            ZoneScoped;
             ++active_requests;  // Dummy "request" to avoid potential races with responses arriving
                                 // before we're done sending requests.
 
@@ -846,7 +844,6 @@ void bls_aggregator::rewards_request(
         const address& addr,
         uint64_t height,
         std::function<void(std::shared_ptr<const bls_rewards_response>)> callback) {
-    ZoneScoped;
     auto maybe_wallet_info = core.blockchain.rewards_db().get_accrued_rewards(addr, height);
     if (!maybe_wallet_info)
         throw std::invalid_argument(fmt::format(
@@ -1087,7 +1084,6 @@ void bls_aggregator::exit_liquidation_request(
         const std::variant<crypto::public_key, eth::bls_public_key>& pubkey,
         bls_exit_type type,
         std::function<void(std::shared_ptr<const bls_exit_liquidation_response>)> callback) {
-    ZoneScoped;
     const auto* sn_pubkey = std::get_if<crypto::public_key>(&pubkey);
     const auto* bls_pubkey = std::get_if<eth::bls_public_key>(&pubkey);
 

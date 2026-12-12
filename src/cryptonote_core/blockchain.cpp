@@ -57,7 +57,6 @@
 #include "common/string_util.h"
 #include "common/systemd.h"
 #include "common/threadpool.h"
-#include "common/tracy_shim.h"
 #include "common/util.h"
 #include "common/varint.h"
 #include "crypto/crypto.h"
@@ -317,7 +316,6 @@ struct block_load_context {
 
 bool Blockchain::replay_blocks_into_oxen_subsystems(
         const std::atomic<bool>* abort, bool use_threaded_load) {
-    ZoneScoped;
     constexpr auto no_hf_height = std::numeric_limits<uint64_t>::max();
     const uint64_t hf15_height = hard_fork_begins(m_nettype, hf::hf15_ons).value_or(no_hf_height);
 
@@ -361,8 +359,6 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
     load_context.height = start_height;
 
     auto get_block_data = [&](uint64_t height, uint64_t end_height) -> block_data {
-        ZoneScopedN("Get block chunk data");
-
         block_data next_chunk{};
         next_chunk.height = height;
 
@@ -371,7 +367,6 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
         // LMDB, which is all the lock in get_blocks is meant to achieve.
         {
             size_t blocks_size;
-            ZoneScopedN("Get blocks");
             if (!_get_blocks(
                         height, block_load_context::CHUNK_SIZE, next_chunk.blocks, &blocks_size)) {
                 log::critical(
@@ -390,7 +385,6 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
         tools::threadpool& tpool = tools::threadpool::getInstance();
 
         {
-            ZoneScopedN("Get txs");
             std::atomic<size_t> bytes_loaded = 0;
             std::atomic<uint64_t> failed_height = 0;
             next_chunk.txs.resize(next_chunk.blocks.size());
@@ -452,7 +446,6 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
 
     if (use_threaded_load) {
         load_context.thread = std::thread{[&] {
-            ZoneScopedN("Block loading thread");
             // Deferred callback that gets fired if we return early (or throw) that makes sure the
             // processing thread gets notified about the failure.
             auto failure_propagator = oxen::defer([&] {
@@ -568,12 +561,9 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
     };
 
     while (true) {
-        ZoneScopedN("Load blocks into subsystem");
-
         auto get_block_data_start = clock::now();
         block_data chunk;
         if (use_threaded_load) {
-            ZoneScopedN("Get block data (contend on lock)");
             {
                 std::unique_lock lock{load_context.block_mut};
                 load_context.block_cv.wait(lock, [&] {
@@ -592,7 +582,6 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
             }
             load_context.block_cv.notify_all();  // Notify the loader that we've removed a block
         } else {
-            ZoneScopedN("Get block data (serial)");
             if (load_context.height >= end_height || (abort && *abort))
                 break;
             chunk = get_block_data(load_context.height, end_height);
@@ -631,8 +620,6 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
         bool every_10s = interval_duration >= 10s;  // NOTE: Log progress every 10s
         uint64_t height = chunk.height;
         if (height + chunk.blocks.size() >= end_height || every_10s) {
-            ZoneScopedN("Rescan progress update");
-
             float blocks_per_s = static_cast<float>(work_blocks) / interval_duration.count();
             float bytes_per_s = static_cast<float>(work_bytes) / interval_duration.count();
 
@@ -668,7 +655,6 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
         work_blocks += chunk.blocks.size();
         work_bytes += chunk.size;
 
-        TracyCZoneN(add_block_chunk_to_subsystems, "Add block chunk to subsystems", true);
         for (size_t i = 0; i < chunk.blocks.size(); i++) {
             const auto& blk = chunk.blocks[i];
             uint64_t block_height = blk.get_height();
@@ -718,7 +704,6 @@ bool Blockchain::replay_blocks_into_oxen_subsystems(
 
             block_replayed();
         }
-        TracyCZoneEnd(add_block_chunk_to_subsystems);
     }
     if (chain_batch) {
         chain_batch = false;
@@ -856,7 +841,6 @@ bool Blockchain::init(
         const std::atomic<bool>* abort)
 
 {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
 
     if (!(nettype != network_type::FAKECHAIN || test_options)) {
@@ -1164,7 +1148,6 @@ bool Blockchain::can_rewind_to(uint64_t height) const {
 // This function removes blocks from the top of blockchain.
 // It starts a batch and calls private method pop_block_from_db().
 void Blockchain::pop_blocks(uint64_t nblocks) {
-    ZoneScoped;
     auto lock = tools::unique_locks(tx_pool, *this);
 
     bool stop_batch = m_db->batch_start();
@@ -1218,7 +1201,6 @@ void Blockchain::pop_blocks(uint64_t nblocks) {
 // blockchain and then returns all transactions (except the miner tx, of course)
 // from it to the tx_pool
 block Blockchain::pop_block_from_db() {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
     std::unique_lock lock{*this};
 
@@ -1858,7 +1840,6 @@ bool Blockchain::validate_block_rewards(
         uint64_t& base_reward,
         uint64_t already_generated_coins,
         hf version) {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
 
     const uint64_t height = b.get_height();
@@ -2100,7 +2081,6 @@ bool Blockchain::create_block_template_internal(
         uint64_t& expected_reward,
         const std::string& ex_nonce,
         std::vector<std::string>* state_change_txes) {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
     uint64_t already_generated_coins;
     uint64_t pool_cookie;
@@ -2986,7 +2966,6 @@ bool Blockchain::_get_blocks(
         size_t count,
         std::vector<block>& blocks,
         size_t* size_loaded) const {
-    ZoneScoped;
     const uint64_t height = m_db->height();
     if (size_loaded)
         *size_loaded = 0;
@@ -2995,11 +2974,8 @@ bool Blockchain::_get_blocks(
         return false;
 
     const size_t num_blocks = std::min<uint64_t>(height - start_offset, count);
-    TracyCZoneN(alloc, "Allocate block storage", true);
     blocks.reserve(blocks.size() + num_blocks);
-    TracyCZoneEnd(alloc);
 
-    TracyCZoneN(load_blocks, "Load blocks from DB", true);
     for (size_t i = 0; i < num_blocks; i++) {
         try {
             size_t size;
@@ -3011,7 +2987,6 @@ bool Blockchain::_get_blocks(
             return false;
         }
     }
-    TracyCZoneEnd(load_blocks);
     return true;
 }
 
@@ -3049,7 +3024,6 @@ bool Blockchain::get_blocks(
         std::vector<std::string>& txs) const {
     log::trace(logcat, "Blockchain::{}", __func__);
     std::unique_lock lock{*this};
-    ZoneScoped;
     if (start_offset >= m_db->height())
         return false;
 
@@ -3073,7 +3047,6 @@ bool Blockchain::get_blocks(
         uint64_t start_offset,
         size_t count,
         std::vector<std::pair<std::string, block>>& blocks) const {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
     std::unique_lock lock{*this};
     const uint64_t height = m_db->height();
@@ -3101,7 +3074,6 @@ bool Blockchain::get_blocks(
 //       are missing.
 bool Blockchain::handle_get_blocks(
         const NOTIFY_REQUEST_GET_BLOCKS::request& arg, NOTIFY_RESPONSE_GET_BLOCKS::request& rsp) {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
     std::unique_lock blockchain_lock{m_blockchain_lock, std::defer_lock};
     auto blink_lock = tx_pool.blink_shared_lock(std::defer_lock);
@@ -3183,7 +3155,6 @@ bool Blockchain::handle_get_blocks(
 //------------------------------------------------------------------
 bool Blockchain::handle_get_txs(
         const NOTIFY_REQUEST_GET_TXS::request& arg, NOTIFY_NEW_TRANSACTIONS::request& rsp) {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
     std::unique_lock blockchain_lock{m_blockchain_lock, std::defer_lock};
     auto blink_lock = tx_pool.blink_shared_lock(std::defer_lock);
@@ -3562,18 +3533,14 @@ bool Blockchain::_get_transactions(
         std::vector<transaction>& txs,
         std::unordered_set<crypto::hash>* missed_txs,
         size_t* total_size) const {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
 
-    TracyCZoneN(alloc, "Allocate TX storage", true);
     txs.reserve(txs_ids.size());
-    TracyCZoneEnd(alloc);
 
     std::string blob;
     if (total_size)
         *total_size = 0;
 
-    TracyCZoneN(load_txs, "Load transactions", true);
     for (const auto& tx_hash : txs_ids) {
         blob.clear();
         try {
@@ -3593,7 +3560,6 @@ bool Blockchain::_get_transactions(
             return false;
         }
     }
-    TracyCZoneEnd(load_txs);
     return true;
 }
 bool Blockchain::get_transactions(
@@ -3662,7 +3628,6 @@ bool Blockchain::find_blockchain_supplement(
         bool pruned,
         bool get_miner_tx_hash,
         size_t max_count) const {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
     std::unique_lock lock{*this};
 
@@ -4381,7 +4346,6 @@ bool Blockchain::check_tx_inputs(
         tx_verification_context& tvc,
         uint64_t* pmax_used_block_height,
         std::unordered_set<crypto::key_image>* key_image_conflicts) {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
     uint64_t max_used_block_height = 0;
     if (!pmax_used_block_height)
@@ -5516,7 +5480,6 @@ bool Blockchain::handle_block_to_main_chain(
         block_verification_context& bvc,
         checkpoint_t const* checkpoint,
         bool notify) {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
 
     auto block_processing_start = std::chrono::steady_clock::now();
@@ -6095,7 +6058,6 @@ void Blockchain::block_longhash_worker(
 
 //------------------------------------------------------------------
 bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync) {
-    ZoneScoped;
     bool success = false;
     log::trace(logcat, "Blockchain::{}", __func__);
 
@@ -6333,7 +6295,6 @@ bool Blockchain::calc_batched_governance_reward(uint64_t height, uint64_t& rewar
 //    output keys.
 bool Blockchain::prepare_handle_incoming_blocks(
         const std::vector<block_complete_entry>& blocks_entry, std::vector<block>& blocks) {
-    ZoneScoped;
     log::trace(logcat, "Blockchain::{}", __func__);
     auto prepare = std::chrono::steady_clock::now();
     blocks.clear();

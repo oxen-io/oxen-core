@@ -51,7 +51,7 @@ message(STATUS "CMake version ${CMAKE_VERSION}")
 set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15 CACHE STRING "macOS deployment target (Apple clang only)")
 
 project(oxen
-    VERSION 11.7.4
+    VERSION 11.7.5
     LANGUAGES CXX C)
 set(OXEN_RELEASE_CODENAME "Landing")
 # Version update notes:
@@ -276,17 +276,15 @@ check_submodule(external/randomx)
 check_submodule(external/oxen-encoding)
 check_submodule(external/oxen-logging fmt spdlog)
 check_submodule(external/oxen-mq cppzmq)
-check_submodule(external/libquic external/oxen-encoding external/oxen-logging cmake/session-deps)
+check_submodule(external/libquic cmake/session-deps)
 check_submodule(external/session-sqlite SQLiteCpp cmake/session-deps)
 check_submodule(external/ethyl external/cpr external/json)
 check_submodule(external/bn256)
 check_submodule(external/date)
 if(BUILD_TESTS)
   check_submodule(external/googletest)
-  check_submodule(external/Catch2)
 endif()
 check_submodule(external/uWebSockets uSockets)
-check_submodule(external/pybind11)
 
 # set this to 0 if per-block checkpoint needs to be disabled
 option(PER_BLOCK_CHECKPOINT "Enables per-block checkpointing" ON)
@@ -869,22 +867,12 @@ execute_process(COMMAND tar --version RESULT_VARIABLE tar_exit_code OUTPUT_VARIA
 set(git_tag "-unknown")
 find_package(Git)
 if(GIT_FOUND)
+  # A commit carrying a release tag is that release, and its packages are named for the version
+  # alone; anything else also gets the commit hash.  This needs only the tag on HEAD itself, which
+  # CI's depth-1 checkout of a tag build has.
   execute_process(COMMAND "${GIT_EXECUTABLE}" tag --list --points-at HEAD RESULT_VARIABLE ret_tags OUTPUT_VARIABLE head_tags OUTPUT_STRIP_TRAILING_WHITESPACE)
-  execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --abbrev-ref HEAD RESULT_VARIABLE ret OUTPUT_VARIABLE branch OUTPUT_STRIP_TRAILING_WHITESPACE)
-  # A commit carrying a release tag is that release whatever branch it is checked out on: CI checks a
-  # tag build out on whichever branch the forge guessed for the tag, which can be dev.
   if(NOT ret_tags AND head_tags MATCHES "(^|\n)v[0-9]+\\.[0-9]+\\.[0-9]+(\n|$)")
     set(git_tag "")
-  elseif(NOT ret AND branch STREQUAL "stable")
-    # Get the tag description, which for something following a tag will be something like
-    # "v1.2.3-2-abcdef" for something 2 commits beyond the tag, currently at commit "abcdef".
-    execute_process(COMMAND "${GIT_EXECUTABLE}" describe --tags --abbrev=6 HEAD RESULT_VARIABLE ret OUTPUT_VARIABLE tag OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if(NOT ret AND tag MATCHES "v[0-9]+\\.[0-9]+\\.[0-9]+(-.*)")
-      # We're building something following a tagged release, so append the post-version git tag info
-      set(git_tag "${CMAKE_MATCH_1}")
-    else()
-      set(git_tag "")
-    endif()
   else()
     execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=9 HEAD RESULT_VARIABLE ret OUTPUT_VARIABLE commithash OUTPUT_STRIP_TRAILING_WHITESPACE)
     if(NOT ret)

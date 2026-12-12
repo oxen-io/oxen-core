@@ -33,12 +33,12 @@
 
 #include <fstream>
 
+#include "crypto/cleared_string.h"
 #include "crypto/crypto.h"
 extern "C" {
 #include "crypto/keccak.h"
 }
 #include "common/guts.h"
-#include "common/meta.h"
 #include "cryptonote_basic_impl.h"
 #include "cryptonote_config.h"
 #include "cryptonote_format_utils.h"
@@ -56,7 +56,6 @@ void account_keys::serialize(levin_kv::archive& ar) {
     ar.value("m_account_address", m_account_address);
     ar.value("m_spend_secret_key", tools::byte_span(m_spend_secret_key));
     ar.value("m_view_secret_key", tools::byte_span(m_view_secret_key));
-    ar.value("m_multisig_keys", m_multisig_keys);
     ar.value_or(
             "m_encryption_iv",
             tools::byte_span(m_encryption_iv),
@@ -71,14 +70,6 @@ void account_base::serialize(levin_kv::archive& ar) {
 //-----------------------------------------------------------------
 hw::device& account_keys::get_device() const {
     return *m_device;
-}
-//-----------------------------------------------------------------
-void account_keys::set_device(hw::device& hwdev) {
-    m_device = &hwdev;
-    log::debug(
-            log::Cat("device"),
-            "account_keys::set_device device type: {}",
-            tools::type_name(typeid(hwdev)));
 }
 //-----------------------------------------------------------------
 static void derive_key(const crypto::chacha_key& base_key, crypto::chacha_key& key) {
@@ -106,17 +97,13 @@ static crypto::cleared_string get_key_stream(
 //-----------------------------------------------------------------
 void account_keys::xor_with_key_stream(const crypto::chacha_key& key) {
     // encrypt a large enough byte stream with chacha20
-    crypto::cleared_string key_stream = get_key_stream(
-            key, m_encryption_iv, sizeof(crypto::secret_key) * (2 + m_multisig_keys.size()));
+    crypto::cleared_string key_stream =
+            get_key_stream(key, m_encryption_iv, sizeof(crypto::secret_key) * 2);
     const char* ptr = key_stream.data();
     for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
         m_spend_secret_key[i] ^= *ptr++;
     for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
         m_view_secret_key[i] ^= *ptr++;
-    for (crypto::secret_key& k : m_multisig_keys) {
-        for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
-            k[i] ^= *ptr++;
-    }
 }
 //-----------------------------------------------------------------
 void account_keys::encrypt(const crypto::chacha_key& key) {
@@ -151,17 +138,8 @@ void account_base::set_null() {
     m_creation_timestamp = 0;
 }
 //-----------------------------------------------------------------
-void account_base::deinit() {
-    try {
-        m_keys.get_device().disconnect();
-    } catch (const std::exception& e) {
-        log::error(logcat, "Device disconnect exception: {}", e.what());
-    }
-}
-//-----------------------------------------------------------------
 void account_base::forget_spend_key() {
     m_keys.m_spend_secret_key = crypto::secret_key();
-    m_keys.m_multisig_keys.clear();
 }
 //-----------------------------------------------------------------
 static uint64_t creation_timestamp(bool use_genesis_timestamp) {
@@ -218,60 +196,9 @@ void account_base::create_from_keys(
 }
 
 //-----------------------------------------------------------------
-void account_base::create_from_device(const std::string& device_name) {
-    hw::device& hwdev = hw::get_device(device_name);
-    hwdev.set_name(device_name);
-    create_from_device(hwdev);
-}
-
-void account_base::create_from_device(hw::device& hwdev) {
-    m_keys.set_device(hwdev);
-    log::debug(log::Cat("device"), "device type: {}", tools::type_name(typeid(hwdev)));
-    if (!hwdev.init()) {
-        log::error(logcat, "Device init failed");
-        throw std::runtime_error{"Device init failed"};
-    }
-    if (!hwdev.connect()) {
-        log::error(logcat, "Device connect failed");
-        throw std::runtime_error{"Device connect failed"};
-    }
-    try {
-        if (!hwdev.get_public_address(m_keys.m_account_address)) {
-            log::error(logcat, "Cannot get a device address");
-            throw std::runtime_error{"Cannot get a device address"};
-        }
-        if (!hwdev.get_secret_keys(m_keys.m_view_secret_key, m_keys.m_spend_secret_key)) {
-            log::error(logcat, "Cannot get device secret");
-            throw std::runtime_error{"Cannot get device secret"};
-        }
-    } catch (const std::exception& e) {
-        hwdev.disconnect();
-        throw;
-    }
-    m_creation_timestamp = creation_timestamp(true /*use_genesis_timestamp*/);
-}
-
-//-----------------------------------------------------------------
 void account_base::create_from_viewkey(
         const cryptonote::account_public_address& address, const crypto::secret_key& viewkey) {
     create_from_keys(address, crypto::secret_key{}, viewkey);
-}
-//-----------------------------------------------------------------
-bool account_base::make_multisig(
-        const crypto::secret_key& view_secret_key,
-        const crypto::secret_key& spend_secret_key,
-        const crypto::public_key& spend_public_key,
-        const std::vector<crypto::secret_key>& multisig_keys) {
-    m_keys.m_account_address.m_spend_public_key = spend_public_key;
-    m_keys.m_view_secret_key = view_secret_key;
-    m_keys.m_spend_secret_key = spend_secret_key;
-    m_keys.m_multisig_keys = multisig_keys;
-    return crypto::secret_key_to_public_key(
-            view_secret_key, m_keys.m_account_address.m_view_public_key);
-}
-//-----------------------------------------------------------------
-void account_base::finalize_multisig(const crypto::public_key& spend_public_key) {
-    m_keys.m_account_address.m_spend_public_key = spend_public_key;
 }
 //-----------------------------------------------------------------
 const account_keys& account_base::get_keys() const {

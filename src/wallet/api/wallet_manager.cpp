@@ -110,35 +110,6 @@ Wallet* WalletManagerImpl::createWalletFromKeys(
 }
 
 EXPORT
-Wallet* WalletManagerImpl::createWalletFromDevice(
-        std::string_view path,
-        const std::string& password,
-        NetworkType nettype,
-        const std::string& deviceName,
-        uint64_t restoreHeight,
-        const std::string& subaddressLookahead,
-        uint64_t kdf_rounds,
-        WalletListener* listener) {
-    WalletImpl* wallet = new WalletImpl(nettype, kdf_rounds);
-    wallet->setListener(listener);
-    if (listener) {
-        listener->onSetWallet(wallet);
-    }
-
-    if (restoreHeight > 0) {
-        wallet->setRefreshFromBlockHeight(restoreHeight);
-    } else {
-        wallet->setRefreshFromBlockHeight(wallet->estimateBlockChainHeight());
-    }
-    auto lookahead = tools::parse_subaddress_lookahead(subaddressLookahead);
-    if (lookahead) {
-        wallet->setSubaddressLookahead(lookahead->first, lookahead->second);
-    }
-    wallet->recoverFromDevice(path, password, deviceName);
-    return wallet;
-}
-
-EXPORT
 bool WalletManagerImpl::closeWallet(Wallet* wallet, bool store) {
     WalletImpl* wallet_ = dynamic_cast<WalletImpl*>(wallet);
     if (!wallet_)
@@ -175,19 +146,6 @@ bool WalletManagerImpl::verifyWalletPassword(
             no_spend_key,
             hw::get_device("default"),
             kdf_rounds);
-}
-
-EXPORT
-bool WalletManagerImpl::queryWalletDevice(
-        Wallet::Device& device_type,
-        std::string_view keys_file_name,
-        const std::string& password,
-        uint64_t kdf_rounds) const {
-    hw::device::type type;
-    bool r = tools::wallet2::query_device(
-            type, tools::utf8_path(keys_file_name), password, kdf_rounds);
-    device_type = static_cast<Wallet::Device>(type);
-    return r;
 }
 
 EXPORT

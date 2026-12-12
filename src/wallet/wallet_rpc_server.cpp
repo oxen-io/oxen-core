@@ -55,7 +55,6 @@
 #include "daemonizer/daemonizer.h"
 #include "kv_json.h"
 #include "mnemonics/electrum-words.h"
-#include "multisig/multisig.h"
 #include "rpc/common/rpc_args.h"
 #include "rpc/core_rpc_server_commands_defs.h"
 #include "serialization/boost_std_variant.h"
@@ -656,8 +655,6 @@ GET_BALANCE::response wallet_rpc_server::invoke(GET_BALANCE::request&& req) {
                                            req.strict,
                                            &res.blocks_to_unlock,
                                            &res.time_to_unlock);
-        res.multisig_import_needed =
-                m_wallet->multisig() && m_wallet->has_multisig_partial_key_images();
         std::string current_address_str =
                 m_wallet->get_subaddress_as_str({(req.all_accounts ? 0 : req.account_index), 0});
         res.accrued_balance = m_wallet->get_batched_amount(current_address_str);
@@ -1045,7 +1042,6 @@ void wallet_rpc_server::fill_response(
         Ts& tx_key,
         Tu& amount,
         Tu& fee,
-        std::string& multisig_txset,
         std::string& unsigned_txset,
         bool do_not_relay,
         bool blink,
@@ -1063,28 +1059,21 @@ void wallet_rpc_server::fill_response(
         fill(fee, ptx.fee);
     }
 
-    if (m_wallet->multisig()) {
-        multisig_txset = oxenc::to_hex(m_wallet->save_multisig_tx(ptx_vector));
-        if (multisig_txset.empty())
+    if (m_wallet->watch_only()) {
+        unsigned_txset = oxenc::to_hex(m_wallet->dump_tx_to_str(ptx_vector));
+        if (unsigned_txset.empty())
             throw wallet_rpc_error{
-                    error_code::UNKNOWN_ERROR, "Failed to save multisig tx set after creation"};
-    } else {
-        if (m_wallet->watch_only()) {
-            unsigned_txset = oxenc::to_hex(m_wallet->dump_tx_to_str(ptx_vector));
-            if (unsigned_txset.empty())
-                throw wallet_rpc_error{
-                        error_code::UNKNOWN_ERROR, "Failed to save unsigned tx set after creation"};
-        } else if (!do_not_relay)
-            m_wallet->commit_tx(ptx_vector, blink);
+                    error_code::UNKNOWN_ERROR, "Failed to save unsigned tx set after creation"};
+    } else if (!do_not_relay)
+        m_wallet->commit_tx(ptx_vector, blink);
 
-        // populate response with tx hashes
-        for (auto& ptx : ptx_vector) {
-            bool r = fill(tx_hash, tools::hex_guts(cryptonote::get_transaction_hash(ptx.tx)));
-            r = r && (!get_tx_hex || fill(tx_blob, oxenc::to_hex(tx_to_blob(ptx.tx))));
-            r = r && (!get_tx_metadata || fill(tx_metadata, ptx_to_string(ptx)));
-            if (!r)
-                throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to save tx info"};
-        }
+    // populate response with tx hashes
+    for (auto& ptx : ptx_vector) {
+        bool r = fill(tx_hash, tools::hex_guts(cryptonote::get_transaction_hash(ptx.tx)));
+        r = r && (!get_tx_hex || fill(tx_blob, oxenc::to_hex(tx_to_blob(ptx.tx))));
+        r = r && (!get_tx_metadata || fill(tx_metadata, ptx_to_string(ptx)));
+        if (!r)
+            throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to save tx info"};
     }
 }
 //------------------------------------------------------------------------------------------------------------------------------
@@ -1135,7 +1124,6 @@ TRANSFER::response wallet_rpc_server::invoke(TRANSFER::request&& req) {
                 res.tx_key,
                 res.amount,
                 res.fee,
-                res.multisig_txset,
                 res.unsigned_txset,
                 req.do_not_relay,
                 priority == tx_priority_blink,
@@ -1192,7 +1180,6 @@ TRANSFER_SPLIT::response wallet_rpc_server::invoke(TRANSFER_SPLIT::request&& req
                 res.tx_key_list,
                 res.amount_list,
                 res.fee_list,
-                res.multisig_txset,
                 res.unsigned_txset,
                 req.do_not_relay,
                 priority == tx_priority_blink,
@@ -1208,8 +1195,6 @@ TRANSFER_SPLIT::response wallet_rpc_server::invoke(TRANSFER_SPLIT::request&& req
 SIGN_TRANSFER::response wallet_rpc_server::invoke(SIGN_TRANSFER::request&& req) {
     require_open();
     SIGN_TRANSFER::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
     if (m_wallet->watch_only())
         throw wallet_rpc_error{
                 error_code::WATCH_ONLY, "command not supported by watch-only wallet"};
@@ -1250,12 +1235,10 @@ SIGN_TRANSFER::response wallet_rpc_server::invoke(SIGN_TRANSFER::request&& req) 
 DESCRIBE_TRANSFER::response wallet_rpc_server::invoke(DESCRIBE_TRANSFER::request&& req) {
     require_open();
     DESCRIBE_TRANSFER::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
     if (m_wallet->watch_only())
         throw wallet_rpc_error{
                 error_code::WATCH_ONLY, "command not supported by watch-only wallet"};
-    if (req.unsigned_txset.empty() && req.multisig_txset.empty())
+    if (req.unsigned_txset.empty())
         throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "no txset provided"};
 
     std::vector<wallet::tx_construction_data> tx_constructions;
@@ -1273,24 +1256,6 @@ DESCRIBE_TRANSFER::response wallet_rpc_server::invoke(DESCRIBE_TRANSFER::request
             throw wallet_rpc_error{
                     error_code::BAD_UNSIGNED_TX_DATA,
                     "failed to parse unsigned transfers: " + std::string(e.what())};
-        }
-    } else if (!req.multisig_txset.empty()) {
-        try {
-            wallet::multisig_tx_set exported_txs;
-            if (!oxenc::is_hex(req.multisig_txset))
-                throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse hex."};
-            if (!m_wallet->parse_multisig_tx_from_str(
-                        oxenc::from_hex(req.multisig_txset), exported_txs))
-                throw wallet_rpc_error{
-                        error_code::BAD_MULTISIG_TX_DATA, "cannot load multisig_txset"};
-
-            for (size_t n = 0; n < exported_txs.m_ptx.size(); ++n) {
-                tx_constructions.push_back(exported_txs.m_ptx[n].construction_data);
-            }
-        } catch (const std::exception& e) {
-            throw wallet_rpc_error{
-                    error_code::BAD_MULTISIG_TX_DATA,
-                    "failed to parse multisig transfers: " + std::string(e.what())};
         }
     }
 
@@ -1404,8 +1369,6 @@ DESCRIBE_TRANSFER::response wallet_rpc_server::invoke(DESCRIBE_TRANSFER::request
 SUBMIT_TRANSFER::response wallet_rpc_server::invoke(SUBMIT_TRANSFER::request&& req) {
     require_open();
     SUBMIT_TRANSFER::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
 
     if (!oxenc::is_hex(req.tx_data_hex))
         throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse hex."};
@@ -1439,7 +1402,6 @@ SWEEP_DUST::response wallet_rpc_server::invoke(SWEEP_DUST::request&& req) {
             res.tx_key_list,
             res.amount_list,
             res.fee_list,
-            res.multisig_txset,
             res.unsigned_txset,
             req.do_not_relay,
             false /*blink*/,
@@ -1498,7 +1460,6 @@ SWEEP_ALL::response wallet_rpc_server::invoke(SWEEP_ALL::request&& req) {
                 res.tx_key_list,
                 res.amount_list,
                 res.fee_list,
-                res.multisig_txset,
                 res.unsigned_txset,
                 req.do_not_relay,
                 priority == tx_priority_blink,
@@ -1563,7 +1524,6 @@ SWEEP_SINGLE::response wallet_rpc_server::invoke(SWEEP_SINGLE::request&& req) {
                 res.tx_key,
                 res.amount,
                 res.fee,
-                res.multisig_txset,
                 res.unsigned_txset,
                 req.do_not_relay,
                 priority == tx_priority_blink,
@@ -1813,24 +1773,15 @@ QUERY_KEY::response wallet_rpc_server::invoke(QUERY_KEY::request&& req) {
 
     if (req.key_type == "mnemonic") {
         crypto::cleared_string seed;
-        bool ready;
-        if (m_wallet->multisig(&ready)) {
-            if (!ready)
-                throw wallet_rpc_error{
-                        error_code::NOT_MULTISIG, "This wallet is multisig, but not yet finalized"};
-            if (!m_wallet->get_multisig_seed(seed))
-                throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to get multisig seed."};
-        } else {
-            if (m_wallet->watch_only())
-                throw wallet_rpc_error{
-                        error_code::WATCH_ONLY, "The wallet is watch-only. Cannot retrieve seed."};
-            if (!m_wallet->is_deterministic())
-                throw wallet_rpc_error{
-                        error_code::NON_DETERMINISTIC,
-                        "The wallet is non-deterministic. Cannot display seed."};
-            if (!m_wallet->get_seed(seed))
-                throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to get seed."};
-        }
+        if (m_wallet->watch_only())
+            throw wallet_rpc_error{
+                    error_code::WATCH_ONLY, "The wallet is watch-only. Cannot retrieve seed."};
+        if (!m_wallet->is_deterministic())
+            throw wallet_rpc_error{
+                    error_code::NON_DETERMINISTIC,
+                    "The wallet is non-deterministic. Cannot display seed."};
+        if (!m_wallet->get_seed(seed))
+            throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to get seed."};
         res.key = std::string(seed.data(), seed.size());  // send to the network, then wipe RAM :D
     } else if (req.key_type == "view_key") {
         res.key.reserve(64);
@@ -2223,8 +2174,6 @@ GET_TRANSFER_BY_TXID::response wallet_rpc_server::invoke(GET_TRANSFER_BY_TXID::r
 EXPORT_OUTPUTS::response wallet_rpc_server::invoke(EXPORT_OUTPUTS::request&& req) {
     require_open();
     EXPORT_OUTPUTS::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
 
     res.outputs_data_hex = oxenc::to_hex(m_wallet->export_outputs_to_str(req.all));
 
@@ -2262,8 +2211,6 @@ EXPORT_TRANSFERS::response wallet_rpc_server::invoke(EXPORT_TRANSFERS::request&&
 IMPORT_OUTPUTS::response wallet_rpc_server::invoke(IMPORT_OUTPUTS::request&& req) {
     require_open();
     IMPORT_OUTPUTS::response res{};
-    if (m_wallet->key_on_device())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "command not supported by HW wallet"};
 
     if (!oxenc::is_hex(req.outputs_data_hex))
         throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse hex."};
@@ -2560,26 +2507,21 @@ CREATE_WALLET::response wallet_rpc_server::invoke(CREATE_WALLET::request&& req) 
         throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Invalid filename"};
     fs::path wallet_file =
             req.filename.empty() ? fs::path{} : m_wallet_dir / tools::utf8_path(req.filename);
-    if (!req.hardware_wallet) {
-        std::vector<std::string> languages;
-        crypto::ElectrumWords::get_language_list(languages, false);
-        std::vector<std::string>::iterator it;
-
+    std::vector<std::string> languages;
+    crypto::ElectrumWords::get_language_list(languages, false);
+    auto it = std::find(languages.begin(), languages.end(), req.language);
+    if (it == languages.end()) {
+        crypto::ElectrumWords::get_language_list(languages, true);
         it = std::find(languages.begin(), languages.end(), req.language);
-        if (it == languages.end()) {
-            crypto::ElectrumWords::get_language_list(languages, true);
-            it = std::find(languages.begin(), languages.end(), req.language);
-        }
-        if (it == languages.end())
-            throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Unknown language: " + req.language};
     }
+    if (it == languages.end())
+        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Unknown language: " + req.language};
     auto vm2 = password_arg_hack(req.password, m_vm);
     std::unique_ptr<tools::wallet2> wal = tools::wallet2::make_new(vm2, true, nullptr).first;
     if (!wal)
         throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to create wallet"};
 
-    if (!req.hardware_wallet)
-        wal->set_seed_language(req.language);
+    wal->set_seed_language(req.language);
 
     nlohmann::json req_params{{"height", 0}};
     try {
@@ -2588,11 +2530,7 @@ CREATE_WALLET::response wallet_rpc_server::invoke(CREATE_WALLET::request&& req) 
     } catch (...) {
     }
 
-    if (req.hardware_wallet)
-        wal->restore_from_device(
-                wallet_file, req.password, req.device_name.empty() ? "Ledger" : req.device_name);
-    else
-        wal->generate(wallet_file, req.password);
+    wal->generate(wallet_file, req.password);
 
     close_wallet(true);
     m_wallet = std::move(wal);
@@ -2826,219 +2764,6 @@ RESTORE_DETERMINISTIC_WALLET::response wallet_rpc_server::invoke(
     return res;
 }
 //------------------------------------------------------------------------------------------------------------------------------
-IS_MULTISIG::response wallet_rpc_server::invoke(IS_MULTISIG::request&& req) {
-    require_open();
-    IS_MULTISIG::response res{};
-    res.multisig = m_wallet->multisig(&res.ready, &res.threshold, &res.total);
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
-PREPARE_MULTISIG::response wallet_rpc_server::invoke(PREPARE_MULTISIG::request&& req) {
-    require_open();
-    PREPARE_MULTISIG::response res{};
-    if (m_wallet->multisig())
-        throw wallet_rpc_error{error_code::ALREADY_MULTISIG, "This wallet is already multisig"};
-    if (m_wallet->watch_only())
-        throw wallet_rpc_error{
-                error_code::WATCH_ONLY, "wallet is watch-only and cannot be made multisig"};
-
-    res.multisig_info = m_wallet->get_multisig_info();
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
-MAKE_MULTISIG::response wallet_rpc_server::invoke(MAKE_MULTISIG::request&& req) {
-    require_open();
-    MAKE_MULTISIG::response res{};
-    if (m_wallet->multisig())
-        throw wallet_rpc_error{error_code::ALREADY_MULTISIG, "This wallet is already multisig"};
-    if (m_wallet->watch_only())
-        throw wallet_rpc_error{
-                error_code::WATCH_ONLY, "wallet is watch-only and cannot be made multisig"};
-
-    res.multisig_info = m_wallet->make_multisig(req.password, req.multisig_info, req.threshold);
-    res.address = m_wallet->get_account().get_public_address_str(m_wallet->nettype());
-
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
-EXPORT_MULTISIG::response wallet_rpc_server::invoke(EXPORT_MULTISIG::request&& req) {
-    require_open();
-    EXPORT_MULTISIG::response res{};
-    bool ready;
-    if (!m_wallet->multisig(&ready))
-        throw wallet_rpc_error{error_code::NOT_MULTISIG, "This wallet is not multisig"};
-    if (!ready)
-        throw wallet_rpc_error{
-                error_code::NOT_MULTISIG, "This wallet is multisig, but not yet finalized"};
-
-    std::string info;
-    info = m_wallet->export_multisig();
-
-    res.info = oxenc::to_hex(info);
-
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
-IMPORT_MULTISIG::response wallet_rpc_server::invoke(IMPORT_MULTISIG::request&& req) {
-    require_open();
-    IMPORT_MULTISIG::response res{};
-    bool ready;
-    uint32_t threshold, total;
-    if (!m_wallet->multisig(&ready, &threshold, &total))
-        throw wallet_rpc_error{error_code::NOT_MULTISIG, "This wallet is not multisig"};
-    if (!ready)
-        throw wallet_rpc_error{
-                error_code::NOT_MULTISIG, "This wallet is multisig, but not yet finalized"};
-
-    if (req.info.size() < threshold - 1)
-        throw wallet_rpc_error{
-                error_code::THRESHOLD_NOT_REACHED,
-                "Needs multisig export info from more participants"};
-
-    std::vector<std::string> info;
-    info.reserve(req.info.size());
-    for (const auto& inf : req.info) {
-        if (!oxenc::is_hex(inf))
-            throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse hex."};
-        info.push_back(oxenc::from_hex(inf));
-    }
-
-    res.n_outputs = m_wallet->import_multisig(info);
-
-    if (m_wallet->is_trusted_daemon()) {
-        try {
-            m_wallet->rescan_spent();
-        } catch (...) {
-        }
-    }
-
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
-FINALIZE_MULTISIG::response wallet_rpc_server::invoke(FINALIZE_MULTISIG::request&& req) {
-    require_open();
-    FINALIZE_MULTISIG::response res{};
-    bool ready;
-    uint32_t threshold, total;
-    if (!m_wallet->multisig(&ready, &threshold, &total))
-        throw wallet_rpc_error{error_code::NOT_MULTISIG, "This wallet is not multisig"};
-    if (ready)
-        throw wallet_rpc_error{
-                error_code::ALREADY_MULTISIG, "This wallet is multisig, and already finalized"};
-
-    if (req.multisig_info.size() < 1 || req.multisig_info.size() > total)
-        throw wallet_rpc_error{
-                error_code::THRESHOLD_NOT_REACHED, "Needs multisig info from more participants"};
-
-    if (!m_wallet->finalize_multisig(req.password, req.multisig_info))
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Error calling finalize_multisig"};
-    res.address = m_wallet->get_account().get_public_address_str(m_wallet->nettype());
-
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
-EXCHANGE_MULTISIG_KEYS::response wallet_rpc_server::invoke(EXCHANGE_MULTISIG_KEYS::request&& req) {
-    require_open();
-    EXCHANGE_MULTISIG_KEYS::response res{};
-    bool ready;
-    uint32_t threshold, total;
-    if (!m_wallet->multisig(&ready, &threshold, &total))
-        throw wallet_rpc_error{error_code::NOT_MULTISIG, "This wallet is not multisig"};
-
-    if (ready)
-        throw wallet_rpc_error{
-                error_code::ALREADY_MULTISIG, "This wallet is multisig, and already finalized"};
-
-    if (req.multisig_info.size() < 1 || req.multisig_info.size() > total)
-        throw wallet_rpc_error{
-                error_code::THRESHOLD_NOT_REACHED, "Needs multisig info from more participants"};
-
-    {
-        res.multisig_info = m_wallet->exchange_multisig_keys(req.password, req.multisig_info);
-        if (res.multisig_info.empty()) {
-            res.address = m_wallet->get_account().get_public_address_str(m_wallet->nettype());
-        }
-    }
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
-SIGN_MULTISIG::response wallet_rpc_server::invoke(SIGN_MULTISIG::request&& req) {
-    require_open();
-    SIGN_MULTISIG::response res{};
-    bool ready;
-    uint32_t threshold, total;
-    if (!m_wallet->multisig(&ready, &threshold, &total))
-        throw wallet_rpc_error{error_code::NOT_MULTISIG, "This wallet is not multisig"};
-    if (!ready)
-        throw wallet_rpc_error{
-                error_code::NOT_MULTISIG, "This wallet is multisig, but not yet finalized"};
-
-    if (!oxenc::is_hex(req.tx_data_hex))
-        throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse hex."};
-
-    wallet::multisig_tx_set txs;
-    bool r = m_wallet->load_multisig_tx(oxenc::from_hex(req.tx_data_hex), txs, nullptr);
-    if (!r)
-        throw wallet_rpc_error{
-                error_code::BAD_MULTISIG_TX_DATA, "Failed to parse multisig tx data."};
-
-    std::vector<crypto::hash> txids;
-    try {
-        bool r = m_wallet->sign_multisig_tx(txs, txids);
-        if (!r)
-            throw wallet_rpc_error{error_code::MULTISIG_SIGNATURE, "Failed to sign multisig tx"};
-    } catch (const std::exception& e) {
-        throw wallet_rpc_error{
-                error_code::MULTISIG_SIGNATURE, "Failed to sign multisig tx: "s + e.what()};
-    }
-
-    res.tx_data_hex = oxenc::to_hex(m_wallet->save_multisig_tx(txs));
-    if (!txids.empty()) {
-        for (const crypto::hash& txid : txids)
-            res.tx_hash_list.push_back(tools::hex_guts(txid));
-    }
-
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
-SUBMIT_MULTISIG::response wallet_rpc_server::invoke(SUBMIT_MULTISIG::request&& req) {
-    require_open();
-    SUBMIT_MULTISIG::response res{};
-    bool ready;
-    uint32_t threshold, total;
-    if (!m_wallet->multisig(&ready, &threshold, &total))
-        throw wallet_rpc_error{error_code::NOT_MULTISIG, "This wallet is not multisig"};
-    if (!ready)
-        throw wallet_rpc_error{
-                error_code::NOT_MULTISIG, "This wallet is multisig, but not yet finalized"};
-
-    if (!oxenc::is_hex(req.tx_data_hex))
-        throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse hex."};
-
-    tools::wallet2::multisig_tx_set txs;
-    bool r = m_wallet->load_multisig_tx(oxenc::from_hex(req.tx_data_hex), txs, nullptr);
-    if (!r)
-        throw wallet_rpc_error{
-                error_code::BAD_MULTISIG_TX_DATA, "Failed to parse multisig tx data."};
-
-    if (txs.m_signers.size() < threshold)
-        throw wallet_rpc_error{
-                error_code::THRESHOLD_NOT_REACHED, "Not enough signers signed this transaction."};
-
-    try {
-        for (auto& ptx : txs.m_ptx) {
-            m_wallet->commit_tx(ptx);
-            res.tx_hash_list.push_back(tools::hex_guts(cryptonote::get_transaction_hash(ptx.tx)));
-        }
-    } catch (const std::exception& e) {
-        throw wallet_rpc_error{
-                error_code::MULTISIG_SUBMISSION,
-                std::string("Failed to submit multisig tx: ") + e.what()};
-    }
-
-    return res;
-}
-//------------------------------------------------------------------------------------------------------------------------------
 VALIDATE_ADDRESS::response wallet_rpc_server::invoke(VALIDATE_ADDRESS::request&& req) {
     VALIDATE_ADDRESS::response res{};
     cryptonote::address_parse_info info;
@@ -3146,7 +2871,6 @@ STAKE::response wallet_rpc_server::invoke(STAKE::request&& req) {
             res.tx_key,
             res.amount,
             res.fee,
-            res.multisig_txset,
             res.unsigned_txset,
             req.do_not_relay,
             false /*blink*/,
@@ -3186,7 +2910,6 @@ REGISTER_SERVICE_NODE::response wallet_rpc_server::invoke(REGISTER_SERVICE_NODE:
             res.tx_key,
             res.amount,
             res.fee,
-            res.multisig_txset,
             res.unsigned_txset,
             req.do_not_relay,
             false /*blink*/,
@@ -3281,7 +3004,6 @@ ONS_BUY_MAPPING::response wallet_rpc_server::invoke(ONS_BUY_MAPPING::request&& r
             res.tx_key,
             res.amount,
             res.fee,
-            res.multisig_txset,
             res.unsigned_txset,
             req.do_not_relay,
             false /*blink*/,
@@ -3316,7 +3038,6 @@ ONS_RENEW_MAPPING::response wallet_rpc_server::invoke(ONS_RENEW_MAPPING::request
             res.tx_key,
             res.amount,
             res.fee,
-            res.multisig_txset,
             res.unsigned_txset,
             req.do_not_relay,
             false /*blink*/,
@@ -3366,7 +3087,6 @@ ONS_UPDATE_MAPPING::response wallet_rpc_server::invoke(ONS_UPDATE_MAPPING::reque
             res.tx_key,
             res.amount,
             res.fee,
-            res.multisig_txset,
             res.unsigned_txset,
             req.do_not_relay,
             false /*blink*/,

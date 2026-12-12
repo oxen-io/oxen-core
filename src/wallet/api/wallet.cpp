@@ -75,30 +75,6 @@ namespace {
             dir /= subdir;
         return dir;
     }
-
-    void checkMultisigWalletReady(LockedWallet& wallet) {
-        if (!wallet.wallet)
-            throw std::runtime_error("Wallet is not initialized yet");
-
-        bool ready;
-        if (!wallet->multisig(&ready))
-            throw std::runtime_error("Wallet is not multisig");
-
-        if (!ready)
-            throw std::runtime_error("Multisig wallet is not finalized yet");
-    }
-
-    void checkMultisigWalletNotReady(LockedWallet& wallet) {
-        if (!wallet.wallet)
-            throw std::runtime_error("Wallet is not initialized yet");
-
-        bool ready;
-        if (!wallet->multisig(&ready))
-            throw std::runtime_error("Wallet is not multisig");
-
-        if (ready)
-            throw std::runtime_error("Multisig wallet is already finalized");
-    }
 }  // namespace
 
 struct Wallet2CallbackImpl : public tools::i_wallet2_callback {
@@ -243,52 +219,6 @@ struct Wallet2CallbackImpl : public tools::i_wallet2_callback {
         if (m_listener) {
             std::string tx_hash = tools::hex_guts(txid);
             m_listener->moneySpent(tx_hash, amount);
-        }
-    }
-
-    EXPORT
-    void on_device_button_request(uint64_t code) override {
-        if (m_listener) {
-            m_listener->onDeviceButtonRequest(code);
-        }
-    }
-
-    EXPORT
-    void on_device_button_pressed() override {
-        if (m_listener) {
-            m_listener->onDeviceButtonPressed();
-        }
-    }
-
-    EXPORT
-    std::optional<crypto::cleared_string> on_device_pin_request() override {
-        if (m_listener) {
-            auto pin = m_listener->onDevicePinRequest();
-            if (pin) {
-                return std::make_optional(crypto::cleared_string(pin->data(), pin->size()));
-            }
-        }
-        return std::nullopt;
-    }
-
-    EXPORT
-    std::optional<crypto::cleared_string> on_device_passphrase_request(bool& on_device) override {
-        if (m_listener) {
-            auto passphrase = m_listener->onDevicePassphraseRequest(on_device);
-            if (passphrase) {
-                return std::make_optional(
-                        crypto::cleared_string(passphrase->data(), passphrase->size()));
-            }
-        } else {
-            on_device = true;
-        }
-        return std::nullopt;
-    }
-
-    EXPORT
-    void on_device_progress(const hw::device_progress& event) override {
-        if (m_listener) {
-            m_listener->onDeviceProgress(DeviceProgress(event.progress(), event.indeterminate()));
         }
     }
 
@@ -445,7 +375,6 @@ WalletImpl::WalletImpl(NetworkType nettype, uint64_t kdf_rounds) :
         m_status(Wallet::Status_Ok, ""),
         m_wallet2Callback(nullptr),
         m_recoveringFromSeed(false),
-        m_recoveringFromDevice(false),
         m_synchronized(false),
         m_rebuildWalletCache(false),
         m_is_connected(false),
@@ -508,7 +437,6 @@ bool WalletImpl::create(
     auto path = tools::utf8_path(path_);
     clearStatus();
     m_recoveringFromSeed = false;
-    m_recoveringFromDevice = false;
     bool keys_file_exists;
     bool wallet_file_exists;
     tools::wallet2::wallet_exists(path, keys_file_exists, wallet_file_exists);
@@ -711,35 +639,11 @@ bool WalletImpl::recoverFromKeysWithPassword(
 }
 
 EXPORT
-bool WalletImpl::recoverFromDevice(
-        std::string_view path_, const std::string& password, const std::string& device_name) {
-    auto path = tools::utf8_path(path_);
-    clearStatus();
-    auto w = wallet();
-    m_recoveringFromSeed = false;
-    m_recoveringFromDevice = true;
-    try {
-        w->restore_from_device(path, password, device_name);
-        log::info(logcat, "Generated new wallet from device: {}", device_name);
-    } catch (const std::exception& e) {
-        setStatusError(std::string("failed to generate new wallet: ") + e.what());
-        return false;
-    }
-    return true;
-}
-
-EXPORT
-Wallet::Device WalletImpl::getDeviceType() const {
-    return static_cast<Wallet::Device>(m_wallet_ptr->get_device_type());
-}
-
-EXPORT
 bool WalletImpl::open(std::string_view path_, const std::string& password) {
     auto path = tools::utf8_path(path_);
     clearStatus();
     auto w = wallet();
     m_recoveringFromSeed = false;
-    m_recoveringFromDevice = false;
     try {
         // TODO: handle "deprecated"
         // Check if wallet cache exists
@@ -776,7 +680,6 @@ bool WalletImpl::recover(
     }
 
     m_recoveringFromSeed = true;
-    m_recoveringFromDevice = false;
     crypto::secret_key recovery_key;
     std::string old_language;
     if (!crypto::ElectrumWords::words_to_bytes(seed, recovery_key, old_language)) {
@@ -873,30 +776,6 @@ bool WalletImpl::setPassword(const std::string& password) {
 }
 
 EXPORT
-bool WalletImpl::setDevicePin(const std::string& pin) {
-    clearStatus();
-    try {
-        wallet()->get_account().get_device().set_pin(
-                crypto::cleared_string(pin.data(), pin.size()));
-    } catch (const std::exception& e) {
-        setStatusError(e.what());
-    }
-    return good();
-}
-
-EXPORT
-bool WalletImpl::setDevicePassphrase(const std::string& passphrase) {
-    clearStatus();
-    try {
-        wallet()->get_account().get_device().set_passphrase(
-                crypto::cleared_string(passphrase.data(), passphrase.size()));
-    } catch (const std::exception& e) {
-        setStatusError(e.what());
-    }
-    return good();
-}
-
-EXPORT
 std::string WalletImpl::address(uint32_t accountIndex, uint32_t addressIndex) const {
     return wallet()->get_subaddress_as_str({accountIndex, addressIndex});
 }
@@ -927,16 +806,6 @@ std::string WalletImpl::secretSpendKey() const {
 EXPORT
 std::string WalletImpl::publicSpendKey() const {
     return tools::hex_guts(wallet()->get_account().get_keys().m_account_address.m_spend_public_key);
-}
-
-EXPORT
-std::string WalletImpl::publicMultisigSignerKey() const {
-    try {
-        crypto::public_key signer = wallet()->get_multisig_signer_public_key();
-        return tools::hex_guts(signer);
-    } catch (const std::exception&) {
-        return "";
-    }
 }
 
 EXPORT
@@ -994,11 +863,6 @@ void WalletImpl::setRefreshFromBlockHeight(uint64_t refresh_from_block_height) {
 EXPORT
 void WalletImpl::setRecoveringFromSeed(bool recoveringFromSeed) {
     m_recoveringFromSeed = recoveringFromSeed;
-}
-
-EXPORT
-void WalletImpl::setRecoveringFromDevice(bool recoveringFromDevice) {
-    m_recoveringFromDevice = recoveringFromDevice;
 }
 
 EXPORT
@@ -1307,175 +1171,6 @@ void WalletImpl::setSubaddressLabel(
     }
 }
 
-MultisigState WalletImpl::multisig(LockedWallet& w) {
-    MultisigState state;
-    state.isMultisig = w->multisig(&state.isReady, &state.threshold, &state.total);
-    return state;
-}
-
-EXPORT
-MultisigState WalletImpl::multisig() const {
-    auto w = wallet();
-    return multisig(w);
-}
-
-EXPORT
-std::string WalletImpl::getMultisigInfo() const {
-    try {
-        clearStatus();
-        return wallet()->get_multisig_info();
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on generating multisig info: {}", e.what());
-        setStatusError(std::string("Failed to get multisig info: ") + e.what());
-    }
-
-    return {};
-}
-
-EXPORT
-std::string WalletImpl::makeMultisig(const std::vector<std::string>& info, uint32_t threshold) {
-    try {
-        clearStatus();
-
-        auto w = wallet();
-        if (w->multisig())
-            throw std::runtime_error("Wallet is already multisig");
-
-        return w->make_multisig(crypto::cleared_string(m_password), info, threshold);
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on making multisig wallet: {}", e.what());
-        setStatusError(std::string("Failed to make multisig: ") + e.what());
-    }
-
-    return {};
-}
-
-EXPORT
-std::string WalletImpl::exchangeMultisigKeys(const std::vector<std::string>& info) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletNotReady(w);
-
-        return w->exchange_multisig_keys(crypto::cleared_string(m_password), info);
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on exchanging multisig keys: {}", e.what());
-        setStatusError(std::string("Failed to make multisig: ") + e.what());
-    }
-
-    return {};
-}
-
-EXPORT
-bool WalletImpl::finalizeMultisig(const std::vector<std::string>& extraMultisigInfo) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletNotReady(w);
-
-        if (w->finalize_multisig(crypto::cleared_string(m_password), extraMultisigInfo)) {
-            return true;
-        }
-
-        setStatusError("Failed to finalize multisig wallet creation");
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on finalizing multisig wallet creation: {}", e.what());
-        setStatusError(std::string("Failed to finalize multisig wallet creation: ") + e.what());
-    }
-
-    return false;
-}
-
-EXPORT
-bool WalletImpl::exportMultisigImages(std::string& images) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletReady(w);
-
-        auto blob = w->export_multisig();
-        images = oxenc::to_hex(blob);
-        return true;
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on exporting multisig images: {}", e.what());
-        setStatusError(std::string("Failed to export multisig images: ") + e.what());
-    }
-
-    return false;
-}
-
-EXPORT
-size_t WalletImpl::importMultisigImages(const std::vector<std::string>& images) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletReady(w);
-
-        std::vector<std::string> blobs;
-        blobs.reserve(images.size());
-
-        for (const auto& image : images) {
-            if (!oxenc::is_hex(image)) {
-                log::error(logcat, "Failed to parse imported multisig images");
-                setStatusError("Failed to parse imported multisig images");
-                return 0;
-            }
-
-            blobs.push_back(oxenc::from_hex(image));
-        }
-
-        return w->import_multisig(blobs);
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on importing multisig images: {}", e.what());
-        setStatusError(std::string("Failed to import multisig images: ") + e.what());
-    }
-
-    return 0;
-}
-
-EXPORT
-bool WalletImpl::hasMultisigPartialKeyImages() const {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletReady(w);
-
-        return w->has_multisig_partial_key_images();
-    } catch (const std::exception& e) {
-        log::error(logcat, "Error on checking for partial multisig key images: {}", e.what());
-        setStatusError(std::string("Failed to check for partial multisig key images: ") + e.what());
-    }
-
-    return false;
-}
-
-EXPORT
-PendingTransaction* WalletImpl::restoreMultisigTransaction(const std::string& signData) {
-    try {
-        clearStatus();
-        auto w = wallet();
-        checkMultisigWalletReady(w);
-
-        if (!oxenc::is_hex(signData))
-            throw std::runtime_error("Failed to deserialize multisig transaction");
-
-        tools::wallet2::multisig_tx_set txSet;
-        if (!w->load_multisig_tx(oxenc::from_hex(signData), txSet, {}))
-            throw std::runtime_error("couldn't parse multisig transaction data");
-
-        auto ptx = new PendingTransactionImpl(*this);
-        ptx->m_pending_tx = txSet.m_ptx;
-        ptx->m_signers = txSet.m_signers;
-
-        return ptx;
-    } catch (std::exception& e) {
-        log::error(logcat, "Error on restoring multisig transaction: {}", e.what());
-        setStatusError(std::string("Failed to restore multisig transaction: ") + e.what());
-    }
-
-    return nullptr;
-}
-
 // TODO:
 // - check / design how "Transaction" can be single interface
 // (instead of few different data structures within wallet2 implementation:
@@ -1590,13 +1285,6 @@ PendingTransaction* WalletImpl::createTransactionMultDest(
                         subaddr_account,
                         subaddr_indices);
             }
-            pendingTxPostProcess(transaction);
-
-            if (multisig().isMultisig) {
-                auto tx_set = w->make_multisig_tx_set(transaction->m_pending_tx);
-                transaction->m_pending_tx = tx_set.m_ptx;
-                transaction->m_signers = tx_set.m_signers;
-            }
         } catch (const tools::error::daemon_busy&) {
             // TODO: make it translatable with "tr"?
             setStatusError("daemon is busy. Please try again later.");
@@ -1689,7 +1377,6 @@ PendingTransaction* WalletImpl::createSweepUnmixableTransaction()
 
     try {
         transaction->m_pending_tx = wallet()->create_unmixable_sweep_transactions();
-        pendingTxPostProcess(transaction);
 
     } catch (const tools::error::daemon_busy&) {
         // TODO: make it translatable with "tr"?
@@ -2067,46 +1754,6 @@ bool WalletImpl::verifySignedMessage(
 }
 
 EXPORT
-std::string WalletImpl::signMultisigParticipant(const std::string& message) const {
-    clearStatus();
-
-    bool ready = false;
-    auto w = wallet();
-    if (!w->multisig(&ready) || !ready) {
-        setStatusError("The wallet must be in multisig ready state");
-        return {};
-    }
-
-    try {
-        return w->sign_multisig_participant(message);
-    } catch (const std::exception& e) {
-        setStatusError(e.what());
-    }
-
-    return {};
-}
-
-EXPORT
-bool WalletImpl::verifyMessageWithPublicKey(
-        const std::string& message,
-        const std::string& publicKey,
-        const std::string& signature) const {
-    clearStatus();
-
-    crypto::public_key pkey;
-    if (!tools::try_load_from_hex_guts(publicKey, pkey))
-        return setStatusError("Given string is not a key");
-
-    try {
-        return wallet()->verify_with_public_key(message, pkey, signature);
-    } catch (const std::exception& e) {
-        return setStatusError(e.what());
-    }
-
-    return false;
-}
-
-EXPORT
 bool WalletImpl::connectToDaemon() {
     auto w = wallet();
     bool result = w->check_connection(NULL, NULL, DEFAULT_CONNECTION_TIMEOUT_MILLIS);
@@ -2277,25 +1924,8 @@ bool WalletImpl::isNewWallet() const {
     // with the daemon (pull hashes instead of pull blocks).
     // If wallet cache is rebuilt, creation height stored in .keys is used.
     // Watch only wallet is a copy of an existing wallet.
-    return !(blockChainHeight() > 1 || m_recoveringFromSeed || m_recoveringFromDevice ||
-             m_rebuildWalletCache) &&
+    return !(blockChainHeight() > 1 || m_recoveringFromSeed || m_rebuildWalletCache) &&
            !watchOnly();
-}
-
-EXPORT
-void WalletImpl::pendingTxPostProcess(PendingTransactionImpl* pending) {
-    // If the device being used is HW device with cold signing protocol, cold sign then.
-    if (!wallet()->get_account().get_device().has_tx_cold_sign()) {
-        return;
-    }
-
-    tools::wallet2::signed_tx_set exported_txs;
-    std::vector<cryptonote::address_parse_info> dsts_info;
-
-    wallet()->cold_sign_tx(
-            pending->m_pending_tx, exported_txs, dsts_info, pending->m_tx_device_aux);
-    pending->m_key_images = exported_txs.key_images;
-    pending->m_pending_tx = exported_txs.ptx;
 }
 
 EXPORT
@@ -2615,21 +2245,5 @@ StakeUnlockResult* WalletImpl::requestStakeUnlock(const std::string& sn_key) {
     }
 
     return new StakeUnlockResultImpl(*this, unlock_result);
-}
-
-EXPORT
-uint64_t WalletImpl::coldKeyImageSync(uint64_t& spent, uint64_t& unspent) {
-    return wallet()->cold_key_image_sync(spent, unspent);
-}
-
-EXPORT
-void WalletImpl::deviceShowAddress(
-        uint32_t accountIndex, uint32_t addressIndex, const std::string& paymentId) {
-    std::optional<crypto::hash8> payment_id_param = std::nullopt;
-    if (!paymentId.empty())
-        if (!tools::try_load_from_hex_guts(paymentId, payment_id_param.emplace()))
-            throw std::runtime_error("Invalid payment ID");
-
-    wallet()->device_show_address(accountIndex, addressIndex, payment_id_param);
 }
 }  // namespace Wallet

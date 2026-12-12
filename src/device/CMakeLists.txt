@@ -30,7 +30,6 @@
 oxen_add_library(device
   device.cpp
   device_default.cpp
-  log.cpp
   )
 
 target_link_libraries(device
@@ -44,35 +43,3 @@ target_link_libraries(device
     version
     logging
     extra)
-
-option(HWDEVICE_DEBUG "Enable hardware wallet debugging (requires also using a debug build of the Ledger wallet)" OFF)
-if(HWDEVICE_DEBUG)
-  target_compile_definitions(device PUBLIC DEBUG_HWDEVICE IODUMMYCRYPT_HWDEVICE)
-endif()
-
-
-if(BUILD_STATIC_DEPS)
-  message(STATUS "Using HIDAPI from static build deps")
-  include(${PROJECT_SOURCE_DIR}/cmake/deps/hidapi.cmake)
-else()
-  add_library(hidapi_libusb INTERFACE)
-  find_package(HIDAPI)
-
-  if (HIDAPI_FOUND)
-    message(STATUS "Using HIDAPI ${HIDAPI_LIBRARIES} (includes at ${HIDAPI_INCLUDE_DIR})")
-    target_compile_definitions(hidapi_libusb INTERFACE HAVE_HIDAPI)
-    target_include_directories(hidapi_libusb INTERFACE ${HIDAPI_INCLUDE_DIR})
-    target_link_libraries(hidapi_libusb INTERFACE ${HIDAPI_LIBRARIES})
-  else (HIDAPI_FOUND)
-    message(STATUS "Could not find HIDAPI")
-  endif()
-endif()
-
-if (HIDAPI_FOUND)
-  target_sources(device PRIVATE
-    device_ledger.cpp
-    io_hid.cpp
-    io_ledger_tcp.cpp
-    )
-  target_link_libraries(device PRIVATE hidapi_libusb)
-endif()

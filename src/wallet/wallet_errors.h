@@ -49,8 +49,6 @@ namespace tools::error {
 //       wallet_internal_error
 //         unexpected_txin_type
 //         wallet_not_initialized
-//       multisig_export_needed
-//       multisig_import_needed
 //       password_needed
 //   std::logic_error
 //     wallet_logic_error *
@@ -60,7 +58,6 @@ namespace tools::error {
 //       file_save_error
 //       invalid_password
 //       invalid_priority
-//       invalid_multisig_seed
 //       refresh_error *
 //         acc_outs_lookup_error
 //         block_parse_error
@@ -176,22 +173,6 @@ struct wallet_not_initialized : public wallet_internal_error {
             wallet_internal_error(std::move(loc), "Wallet is not initialized") {}
 };
 //----------------------------------------------------------------------------------------------------
-struct multisig_export_needed : public wallet_runtime_error {
-    explicit multisig_export_needed(std::string&& loc) :
-            wallet_runtime_error(
-                    std::move(loc),
-                    "This signature was made with stale data: export fresh multisig data, "
-                    "which other participants must then use") {}
-};
-//----------------------------------------------------------------------------------------------------
-struct multisig_import_needed : public wallet_runtime_error {
-    explicit multisig_import_needed(std::string&& loc) :
-            wallet_runtime_error(
-                    std::move(loc),
-                    "Not enough multisig data was found to sign: import multisig data from "
-                    "more other participants") {}
-};
-//----------------------------------------------------------------------------------------------------
 struct password_needed : public wallet_runtime_error {
     explicit password_needed(std::string&& loc, const std::string& msg = "Password needed") :
             wallet_runtime_error(std::move(loc), msg) {}
@@ -241,13 +222,6 @@ struct invalid_password : public wallet_logic_error {
 struct invalid_priority : public wallet_logic_error {
     explicit invalid_priority(std::string&& loc) :
             wallet_logic_error(std::move(loc), "Invalid priority") {}
-
-    std::string to_string() const { return wallet_logic_error::to_string(); }
-};
-
-struct invalid_multisig_seed : public wallet_logic_error {
-    explicit invalid_multisig_seed(std::string&& loc) :
-            wallet_logic_error(std::move(loc), "Invalid multisig seed") {}
 
     std::string to_string() const { return wallet_logic_error::to_string(); }
 };

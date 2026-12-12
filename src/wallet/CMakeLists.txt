@@ -38,7 +38,6 @@ oxen_add_library(wallet
 
 target_link_libraries(wallet
   PUBLIC
-    multisig
     rpc_commands
     rpc_common
     cryptonote_core

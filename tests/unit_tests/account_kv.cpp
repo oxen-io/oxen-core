@@ -33,7 +33,6 @@ cryptonote::account_keys keys() {
     k.m_account_address = address();
     k.m_spend_secret_key = filled<crypto::secret_key>(3);
     k.m_view_secret_key = filled<crypto::secret_key>(4);
-    k.m_multisig_keys = {filled<crypto::secret_key>(5), filled<crypto::secret_key>(6)};
     k.m_encryption_iv = filled<crypto::chacha_iv>(7);
     return k;
 }
@@ -54,9 +53,6 @@ void expect_keys_eq(const cryptonote::account_keys& a, const cryptonote::account
     EXPECT_EQ(a.m_account_address, b.m_account_address);
     EXPECT_EQ(tools::view_guts(a.m_spend_secret_key), tools::view_guts(b.m_spend_secret_key));
     EXPECT_EQ(tools::view_guts(a.m_view_secret_key), tools::view_guts(b.m_view_secret_key));
-    ASSERT_EQ(a.m_multisig_keys.size(), b.m_multisig_keys.size());
-    for (size_t i = 0; i < a.m_multisig_keys.size(); i++)
-        EXPECT_EQ(tools::view_guts(a.m_multisig_keys[i]), tools::view_guts(b.m_multisig_keys[i]));
     EXPECT_EQ(tools::view_guts(a.m_encryption_iv), tools::view_guts(b.m_encryption_iv));
 }
 
@@ -84,7 +80,10 @@ TEST(account_kv, reads_a_real_keys_file) {
 
 TEST(account_kv, ours_says_what_epees_did) {
     using levin_kv_test::dump;
-    EXPECT_EQ(dump(levin_kv::encode(keys())), dump(oxenc::from_hex(epee_keys)));
+    // epee's keys included multisig keys, which we no longer have
+    auto expected_keys = dump(oxenc::from_hex(epee_keys));
+    expected_keys.erase("m_multisig_keys");
+    EXPECT_EQ(dump(levin_kv::encode(keys())), expected_keys);
 
     // We leave out a null IV, which epee wrote, and read as null when it was missing
     auto expected = dump(oxenc::from_hex(epee_account));

@@ -148,16 +148,6 @@ class wallet_rpc_server final : public cryptonote::rpc::http_server_base {
     wallet_rpc::GENERATE_FROM_KEYS::response invoke(wallet_rpc::GENERATE_FROM_KEYS::request&& req);
     wallet_rpc::RESTORE_DETERMINISTIC_WALLET::response invoke(
             wallet_rpc::RESTORE_DETERMINISTIC_WALLET::request&& req);
-    wallet_rpc::IS_MULTISIG::response invoke(wallet_rpc::IS_MULTISIG::request&& req);
-    wallet_rpc::PREPARE_MULTISIG::response invoke(wallet_rpc::PREPARE_MULTISIG::request&& req);
-    wallet_rpc::MAKE_MULTISIG::response invoke(wallet_rpc::MAKE_MULTISIG::request&& req);
-    wallet_rpc::EXPORT_MULTISIG::response invoke(wallet_rpc::EXPORT_MULTISIG::request&& req);
-    wallet_rpc::IMPORT_MULTISIG::response invoke(wallet_rpc::IMPORT_MULTISIG::request&& req);
-    wallet_rpc::FINALIZE_MULTISIG::response invoke(wallet_rpc::FINALIZE_MULTISIG::request&& req);
-    wallet_rpc::EXCHANGE_MULTISIG_KEYS::response invoke(
-            wallet_rpc::EXCHANGE_MULTISIG_KEYS::request&& req);
-    wallet_rpc::SIGN_MULTISIG::response invoke(wallet_rpc::SIGN_MULTISIG::request&& req);
-    wallet_rpc::SUBMIT_MULTISIG::response invoke(wallet_rpc::SUBMIT_MULTISIG::request&& req);
     wallet_rpc::VALIDATE_ADDRESS::response invoke(wallet_rpc::VALIDATE_ADDRESS::request&& req);
     wallet_rpc::SET_DAEMON::response invoke(wallet_rpc::SET_DAEMON::request&& req);
     wallet_rpc::SET_LOG_LEVEL::response invoke(wallet_rpc::SET_LOG_LEVEL::request&& req);
@@ -200,7 +190,6 @@ class wallet_rpc_server final : public cryptonote::rpc::http_server_base {
             Ts& tx_key,
             Tu& amount,
             Tu& fee,
-            std::string& multisig_txset,
             std::string& unsigned_txset,
             bool do_not_relay,
             bool blink,

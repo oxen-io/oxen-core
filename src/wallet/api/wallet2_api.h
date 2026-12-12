@@ -79,30 +79,6 @@ struct PendingTransaction {
     virtual uint64_t txCount() const = 0;
     virtual std::vector<uint32_t> subaddrAccount() const = 0;
     virtual std::vector<std::set<uint32_t>> subaddrIndices() const = 0;
-
-    /**
-     * @brief multisigSignData
-     * @return encoded multisig transaction with signers' keys.
-     *         Transfer this data to another wallet participant to sign it.
-     *         Assumed use case is:
-     *         1. Initiator:
-     *              auto data = pendingTransaction->multisigSignData();
-     *         2. Signer1:
-     *              pendingTransaction = wallet->restoreMultisigTransaction(data);
-     *              pendingTransaction->signMultisigTx();
-     *              auto signed = pendingTransaction->multisigSignData();
-     *         3. Signer2:
-     *              pendingTransaction = wallet->restoreMultisigTransaction(signed);
-     *              pendingTransaction->signMultisigTx();
-     *              pendingTransaction->commit();
-     */
-    virtual std::string multisigSignData() = 0;
-    virtual void signMultisigTx() = 0;
-    /**
-     * @brief signersKeys
-     * @return vector of base58-encoded signers' public keys
-     */
-    virtual std::vector<std::string> signersKeys() const = 0;
 };
 
 struct StakeUnlockResult {
@@ -293,28 +269,6 @@ struct SubaddressAccount {
     virtual void refresh() = 0;
 };
 
-struct MultisigState {
-    MultisigState() : isMultisig(false), isReady(false), threshold(0), total(0) {}
-
-    bool isMultisig;
-    bool isReady;
-    uint32_t threshold;
-    uint32_t total;
-};
-
-struct DeviceProgress {
-    DeviceProgress() : m_progress(0), m_indeterminate(false) {}
-    DeviceProgress(double progress, bool indeterminate = false) :
-            m_progress(progress), m_indeterminate(indeterminate) {}
-
-    virtual double progress() const { return m_progress; }
-    virtual bool indeterminate() const { return m_indeterminate; }
-
-  protected:
-    double m_progress;
-    bool m_indeterminate;
-};
-
 struct Wallet;
 struct WalletListener {
     virtual ~WalletListener() = 0;
@@ -358,36 +312,6 @@ struct WalletListener {
     virtual void refreshed() = 0;
 
     /**
-     * @brief called by device if the action is required
-     */
-    virtual void onDeviceButtonRequest(uint64_t code) { (void)code; }
-
-    /**
-     * @brief called by device if the button was pressed
-     */
-    virtual void onDeviceButtonPressed() {}
-
-    /**
-     * @brief called by device when PIN is needed
-     */
-    virtual std::optional<std::string> onDevicePinRequest() {
-        throw std::runtime_error("Not supported");
-    }
-
-    /**
-     * @brief called by device when passphrase entry is needed
-     */
-    virtual std::optional<std::string> onDevicePassphraseRequest(bool& on_device) {
-        on_device = true;
-        return std::nullopt;
-    }
-
-    /**
-     * @brief Signalizes device operation progress
-     */
-    virtual void onDeviceProgress(const DeviceProgress& event) { (void)event; };
-
-    /**
      * @brief If the listener is created before the wallet this enables to set created wallet object
      */
     virtual void onSetWallet(Wallet* wallet) { (void)wallet; };
@@ -397,8 +321,6 @@ struct WalletListener {
  * @brief Interface for wallet operations.
  */
 struct Wallet {
-    enum Device { Device_Software = 0, Device_Ledger = 1 };
-
     enum Status { Status_Ok, Status_Error, Status_Critical };
 
     enum ConnectionStatus {
@@ -417,14 +339,6 @@ struct Wallet {
     /// returns error status code (Status_Ok, Status_Error, or Status_Critical) and error string.
     virtual std::pair<int, std::string> status() const = 0;
     virtual bool setPassword(const std::string& password) = 0;
-    virtual bool setDevicePin(const std::string& pin) {
-        (void)pin;
-        return false;
-    };
-    virtual bool setDevicePassphrase(const std::string& passphrase) {
-        (void)passphrase;
-        return false;
-    };
     virtual std::string address(uint32_t accountIndex = 0, uint32_t addressIndex = 0) const = 0;
     std::string mainAddress() const { return address(0, 0); }
     virtual std::string path() const = 0;
@@ -473,13 +387,6 @@ struct Wallet {
      * \return                  - public spend key
      */
     virtual std::string publicSpendKey() const = 0;
-
-    /*!
-     * \brief publicMultisigSignerKey - returns public signer key
-     * \return                        - public multisignature signer key or empty string if wallet
-     * is not multisig
-     */
-    virtual std::string publicMultisigSignerKey() const = 0;
 
     /*!
      * \brief store - stores wallet to file.
@@ -546,13 +453,6 @@ struct Wallet {
      * \param recoveringFromSeed - true/false
      */
     virtual void setRecoveringFromSeed(bool recoveringFromSeed) = 0;
-
-    /*!
-     * \brief setRecoveringFromDevice - set state to recovering from device
-     *
-     * \param recoveringFromDevice - true/false
-     */
-    virtual void setRecoveringFromDevice(bool recoveringFromDevice) = 0;
 
     /*!
      * \brief setSubaddressLookahead - set size of subaddress lookahead
@@ -797,69 +697,6 @@ struct Wallet {
     virtual void setSubaddressLabel(
             uint32_t accountIndex, uint32_t addressIndex, const std::string& label) = 0;
 
-    /**
-     * @brief multisig - returns current state of multisig wallet creation process
-     * @return MultisigState struct
-     */
-    virtual MultisigState multisig() const = 0;
-    /**
-     * @brief getMultisigInfo
-     * @return serialized and signed multisig info string
-     */
-    virtual std::string getMultisigInfo() const = 0;
-    /**
-     * @brief makeMultisig - switches wallet in multisig state. The one and only creation phase for
-     * N / N wallets
-     * @param info - vector of multisig infos from other participants obtained with getMulitisInfo
-     * call
-     * @param threshold - number of required signers to make valid transaction. Must be equal to
-     * number of participants (N) or N - 1
-     * @return in case of N / N wallets returns empty string since no more key exchanges needed. For
-     * N - 1 / N wallets returns base58 encoded extra multisig info
-     */
-    virtual std::string makeMultisig(const std::vector<std::string>& info, uint32_t threshold) = 0;
-    /**
-     * @brief exchange_multisig_keys - provides additional key exchange round for arbitrary multisig
-     * schemes (like N-1/N, M/N)
-     * @param info - base58 encoded key derivations returned by makeMultisig or exchangeMultisigKeys
-     * function call
-     * @return new info string if more rounds required or an empty string if wallet creation is done
-     */
-    virtual std::string exchangeMultisigKeys(const std::vector<std::string>& info) = 0;
-    /**
-     * @brief finalizeMultisig - finalizes N - 1 / N multisig wallets creation
-     * @param extraMultisigInfo - wallet participants' extra multisig info obtained with
-     * makeMultisig call
-     * @return true if success
-     */
-    virtual bool finalizeMultisig(const std::vector<std::string>& extraMultisigInfo) = 0;
-    /**
-     * @brief exportMultisigImages - exports transfers' key images
-     * @param images - output paramter for hex encoded array of images
-     * @return true if success
-     */
-    virtual bool exportMultisigImages(std::string& images) = 0;
-    /**
-     * @brief importMultisigImages - imports other participants' multisig images
-     * @param images - array of hex encoded arrays of images obtained with exportMultisigImages
-     * @return number of imported images
-     */
-    virtual size_t importMultisigImages(const std::vector<std::string>& images) = 0;
-    /**
-     * @brief hasMultisigPartialKeyImages - checks if wallet needs to import multisig key images
-     * from other participants
-     * @return true if there are partial key images
-     */
-    virtual bool hasMultisigPartialKeyImages() const = 0;
-
-    /**
-     * @brief restoreMultisigTransaction creates PendingTransaction from signData
-     * @param signData encrypted unsigned transaction. Obtained with
-     * PendingTransaction::multisigSignData
-     * @return PendingTransaction
-     */
-    virtual PendingTransaction* restoreMultisigTransaction(const std::string& signData) = 0;
-
     /*!
      * \brief createTransactionMultDest creates transaction with multiple destinations
      * \param dst_addr                  vector of destination address as string
@@ -1046,26 +883,6 @@ struct Wallet {
             const std::string& addres,
             const std::string& signature) const = 0;
 
-    /*!
-     * \brief signMultisigParticipant   signs given message with the multisig public signer key
-     * \param message                   message to sign
-     * \return                          signature in case of success. Sets status to Error and
-     * return empty string in case of error
-     */
-    virtual std::string signMultisigParticipant(const std::string& message) const = 0;
-    /*!
-     * \brief verifyMessageWithPublicKey verifies that message was signed with the given public key
-     * \param message                    message
-     * \param publicKey                  hex encoded public key
-     * \param signature                  signature of the message
-     * \return                           true if the signature is correct. false and sets error
-     * state in case of error
-     */
-    virtual bool verifyMessageWithPublicKey(
-            const std::string& message,
-            const std::string& publicKey,
-            const std::string& signature) const = 0;
-
     virtual bool parse_uri(
             const std::string& uri,
             std::string& address,
@@ -1120,12 +937,6 @@ struct Wallet {
     //! returns true if the keys file is locked
     virtual bool isKeysFileLocked() = 0;
 
-    /*!
-     * \brief Queries backing device for wallet keys
-     * \return Device they are on
-     */
-    virtual Device getDeviceType() const = 0;
-
     /// Prepare a staking transaction; return nullptr on failure
     virtual PendingTransaction* stakePending(
             const std::string& service_node_key, const uint64_t& amount) = 0;
@@ -1133,13 +944,6 @@ struct Wallet {
     virtual StakeUnlockResult* canRequestStakeUnlock(const std::string& sn_key) = 0;
 
     virtual StakeUnlockResult* requestStakeUnlock(const std::string& sn_key) = 0;
-
-    //! cold-device protocol key image sync
-    virtual uint64_t coldKeyImageSync(uint64_t& spent, uint64_t& unspent) = 0;
-
-    //! shows address on device display
-    virtual void deviceShowAddress(
-            uint32_t accountIndex, uint32_t addressIndex, const std::string& paymentId) = 0;
 };
 
 /**
@@ -1226,28 +1030,6 @@ struct WalletManagerBase {
             uint64_t kdf_rounds = 1) = 0;
 
     /*!
-     * \brief  creates wallet using hardware device.
-     * \param  path                 Name of wallet file to be created (utf-8)
-     * \param  password             Password of wallet file
-     * \param  nettype              Network type
-     * \param  deviceName           Device name
-     * \param  restoreHeight        restore from start height (0 sets to current height)
-     * \param  subaddressLookahead  Size of subaddress lookahead (empty sets to some default low
-     * value) \param  kdf_rounds           Number of rounds for key derivation function \param
-     * listener             Wallet listener to set to the wallet after creation \return Wallet
-     * instance (Wallet::status() needs to be called to check if recovered successfully)
-     */
-    virtual Wallet* createWalletFromDevice(
-            std::string_view path,
-            const std::string& password,
-            NetworkType nettype,
-            const std::string& deviceName,
-            uint64_t restoreHeight = 0,
-            const std::string& subaddressLookahead = "",
-            uint64_t kdf_rounds = 1,
-            WalletListener* listener = nullptr) = 0;
-
-    /*!
      * \brief Closes wallet. In case operation succeeded, wallet object deleted. in case operation
      * failed, wallet object not deleted \param wallet        previously opened / created wallet
      * instance \return              None
@@ -1282,22 +1064,6 @@ struct WalletManagerBase {
             std::string_view keys_file_name,
             const std::string& password,
             bool no_spend_key,
-            uint64_t kdf_rounds = 1) const = 0;
-
-    /*!
-     * \brief determine the key storage for the specified wallet file
-     * \param device_type     (OUT) wallet backend as enumerated in Wallet::Device
-     * \param keys_file_name  Keys file to verify password for (utf-8)
-     * \param password        Password to verify
-     * \return                true if password correct, else false
-     *
-     * for verification only - determines key storage hardware
-     *
-     */
-    virtual bool queryWalletDevice(
-            Wallet::Device& device_type,
-            std::string_view keys_file_name,
-            const std::string& password,
             uint64_t kdf_rounds = 1) const = 0;
 
     /*!
