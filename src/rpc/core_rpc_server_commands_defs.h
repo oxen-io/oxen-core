@@ -2147,9 +2147,12 @@ struct GET_SERVICE_NODES : PUBLIC {
 ///
 /// Outputs:
 /// - `status` -- generic RPC error code; "OK" means the request was successful.
-/// - `proofs` -- list of the latest proofs of the registered, fully funded service nodes.  A node
-///   is missing from the list until this daemon, running with `--keep-uptime-proofs`, receives a
-///   proof from it.  Each element is a dict containing:
+/// - `proofs` -- list of the latest proofs of the registered, fully funded service nodes and of the
+///   recently removed ones.  The recently removed nodes are included because they are still in the
+///   rewards contract until they exit, and the contract can only switch to BLS12-381 keys once it
+///   has a key for every node it holds, which these proofs are the source of.  A node is missing
+///   from the list until this daemon, running with `--keep-uptime-proofs`, receives a proof from
+///   it.  Each element is a dict containing:
 ///   - `pubkey_ed25519` -- the service node's Ed25519 public key.
 ///   - `pubkey_bls381` -- the service node's BLS12-381 public key, as given in the proof.  Omitted
 ///     if the proof does not include one.

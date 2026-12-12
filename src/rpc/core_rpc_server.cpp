@@ -3443,6 +3443,10 @@ void core_rpc_server::invoke(GET_SERVICE_NODES& sns, rpc_context) {
                 sns.request.oxen10_compat_fields);
 }
 
+bool dumps_uptime_proof(const uptime_proof::Proof& proof, bool registered, bool recently_removed) {
+    return !proof.serialized_proof.empty() && (registered || recently_removed);
+}
+
 void core_rpc_server::invoke(GET_ALL_UPTIME_PROOFS& req, rpc_context) {
     if (!m_core.keep_uptime_proofs())
         throw rpc_error{
@@ -3454,8 +3458,11 @@ void core_rpc_server::invoke(GET_ALL_UPTIME_PROOFS& req, rpc_context) {
 
     m_core.service_node_list.for_each_proof([&](const service_nodes::proof_info& proof_info) {
         const auto& proof = *proof_info.proof;
-        if (proof.serialized_proof.empty() ||
-            !m_core.service_node_list.is_funded_service_node(proof.pubkey()))
+        const auto& snl = m_core.service_node_list;
+        if (!dumps_uptime_proof(
+                    proof,
+                    snl.is_funded_service_node(proof.pubkey()),
+                    snl.is_recently_removed_node(proof.pubkey())))
             return;
         auto& entry = proofs.emplace_back(json::object());
         tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};

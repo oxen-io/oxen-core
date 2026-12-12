@@ -138,6 +138,14 @@ void set_bls381_pubkey_fields(
         const eth::bls381_public_key& recorded_pubkey,
         const eth::bls381_public_key& proof_pubkey);
 
+// Returns true if get_all_uptime_proofs includes `proof`, the latest proof of a node that is
+// (`registered`) a registered, fully funded service node, or (`recently_removed`) in the recently
+// removed list, as long as the proof was kept as received.  A recently removed node is still in the
+// rewards contract until its exit, which a paused contract refuses, and the contract cannot switch
+// to BLS12-381 keys until it has a key for every node it holds; so the dump, which those keys are
+// taken from, must have the proofs of those nodes too.
+bool dumps_uptime_proof(const uptime_proof::Proof& proof, bool registered, bool recently_removed);
+
 // Sets the fields of a BLS12-381 signing response that carry the signature: `message` (the signed
 // bytes), `aggregate_pubkey` and `signature` (each as its uncompressed coordinates, the form the
 // rewards contract takes) and `non_signer_indices`.

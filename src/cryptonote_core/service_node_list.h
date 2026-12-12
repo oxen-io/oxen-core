@@ -895,6 +895,13 @@ class service_node_list {
         }
     }
 
+    /// Returns true if the pubkey belongs to a recently removed node.
+    bool is_recently_removed_node(const crypto::public_key& pk) const {
+        bool found = false;
+        if_recently_removed_node(pk, [&found](const recently_removed_node&) { found = true; });
+        return found;
+    }
+
     /// Copies x25519 pubkeys (as strings) of all currently registered SNs into the given output
     /// iterator.  (Before the feature::SN_PK_IS_ED25519 hardfork this only includes SNs with known
     /// proofs.)

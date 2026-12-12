@@ -430,6 +430,22 @@ TEST(service_nodes_bls381, activation) {
     EXPECT_TRUE(state.bls381_active);
 }
 
+// The proof dump that the BLS12-381 keys loaded into the contract come from has the raw proofs of
+// every node the contract may still hold: the registered nodes and the recently removed ones.
+TEST(service_nodes_bls381, dumped_uptime_proofs) {
+    using cryptonote::rpc::dumps_uptime_proof;
+    uptime_proof::Proof proof;
+    proof.serialized_proof = "d1:ti1700000000ee";
+    EXPECT_TRUE(dumps_uptime_proof(proof, true, false));
+    EXPECT_TRUE(dumps_uptime_proof(proof, false, true));
+    EXPECT_FALSE(dumps_uptime_proof(proof, false, false));
+
+    // A proof that was not kept raw (one received before --keep-uptime-proofs) is not dumped.
+    uptime_proof::Proof not_raw;
+    EXPECT_FALSE(dumps_uptime_proof(not_raw, true, false));
+    EXPECT_FALSE(dumps_uptime_proof(not_raw, false, true));
+}
+
 TEST(service_nodes_bls381, rpc_pubkey_fields) {
     using cryptonote::rpc::set_bls381_pubkey_fields;
     using fmt = tools::json_binary_proxy::fmt;
