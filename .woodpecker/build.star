@@ -249,7 +249,7 @@ def main(ctx):
               cmake = {"USE_LTO": True, "BUILD_EVERYTHING": True}),
         linux("Debian sid Debug (amd64)", "debian-sid",
               cmake = {"CMAKE_BUILD_TYPE": "Debug", "BUILD_EVERYTHING": True}),
-        clang(19),
+        clang(23),
         linux("Debian stable (i386)", "debian-stable/i386", cmake = {"ARCH_ID": "i386", "ARCH": "i686"}),
         linux("Debian bookworm (amd64)", "debian-bookworm"),
         linux("Ubuntu LTS (amd64)", "ubuntu-lts"),

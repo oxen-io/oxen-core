@@ -37,6 +37,10 @@ add_executable(unit_tests
   block_queue.cpp
   block_reward.cpp
   bls.cpp
+  bls381.cpp
+  bls381_registration.cpp
+  bls381_signing.cpp
+  bls_aggregation.cpp
   bulletproofs.cpp
   chacha.cpp
   checkpoints.cpp
@@ -56,6 +60,7 @@ add_executable(unit_tests
   levin_frame.cpp
   levin_kv.cpp
   levin_kv_compat.cpp
+  l2_events.cpp
   logging.cpp
   oxen_name_system.cpp
   main.cpp
@@ -65,6 +70,7 @@ add_executable(unit_tests
   multiexp.cpp
   multisig.cpp
   net.cpp
+  node_removal.cpp
   node_server.cpp
   notify.cpp
   output_distribution.cpp
@@ -77,6 +83,7 @@ add_executable(unit_tests
   rpc_responder.cpp
   serialization.cpp
   service_nodes.cpp
+  service_nodes_bls381.cpp
   service_nodes_swarm.cpp
   sha256.cpp
   spawn.cpp
@@ -88,6 +95,7 @@ add_executable(unit_tests
   test_protocol_pack.cpp
   threadpool.cpp
   unbound.cpp
+  uptime_proof.cpp
   uri.cpp
   varint.cpp
   ringct.cpp

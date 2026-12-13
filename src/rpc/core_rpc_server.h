@@ -125,6 +125,36 @@ namespace detail {
  * reference, and defers sending a reply; a caller can thus stash the shared_ptr until a reply is
  * ready at a later point, without blocking the RPC server.
  */
+// Sets the BLS12-381 pubkey fields of a service node's entry in get_service_nodes (and the other
+// requests that return such entries), as `requested` selects them: `pubkey_bls381` to the node's
+// key, `pubkey_bls381_uncompressed` to the same key as X || Y, and `pubkey_bls381_proofonly` to
+// true if that key is from the node's latest proof because it has no recorded key.  The key is
+// `recorded_pubkey`, the key from the rewards contract, if the node has one, and otherwise
+// `proof_pubkey`, the key from its latest proof; with neither, no fields are set.
+void set_bls381_pubkey_fields(
+        nlohmann::json& entry,
+        tools::json_binary_proxy::fmt format,
+        const std::unordered_set<std::string>& requested,
+        const eth::bls381_public_key& recorded_pubkey,
+        const eth::bls381_public_key& proof_pubkey);
+
+// Returns true if get_all_uptime_proofs includes `proof`, the latest proof of a node that is
+// (`registered`) a registered, fully funded service node, or (`recently_removed`) in the recently
+// removed list, as long as the proof was kept as received.  A recently removed node is still in the
+// rewards contract until its exit, which a paused contract refuses, and the contract cannot switch
+// to BLS12-381 keys until it has a key for every node it holds; so the dump, which those keys are
+// taken from, must have the proofs of those nodes too.
+bool dumps_uptime_proof(const uptime_proof::Proof& proof, bool registered, bool recently_removed);
+
+// Sets the fields of a BLS12-381 signing response that carry the signature: `message` (the signed
+// bytes), `aggregate_pubkey` and `signature` (each as its uncompressed coordinates, the form the
+// rewards contract takes) and `non_signer_indices`.
+void set_signature_fields(
+        nlohmann::json& response,
+        tools::json_binary_proxy& response_hex,
+        const std::vector<uint8_t>& message,
+        const eth::contract_signature<eth::bls381_scheme>& sig);
+
 class core_rpc_server {
   public:
     core_rpc_server(core& cr, nodetool::node_server& p2p);
@@ -203,6 +233,10 @@ class core_rpc_server {
             BLS_EXIT_LIQUIDATION_REQUEST& rpc,
             rpc_context context,
             std::shared_ptr<responder> keepalive);
+    void invoke(
+            BLS381_REWARDS_REQUEST& rpc, rpc_context context, std::shared_ptr<responder> keepalive);
+    void invoke(
+            BLS381_EXIT_REQUEST& rpc, rpc_context context, std::shared_ptr<responder> keepalive);
     void invoke(CONTRACT_REGISTRATION& rpc, rpc_context context);
     void invoke(RELAY_TX& relay_tx, rpc_context context);
     void invoke(GET_BLOCK_HEADERS_RANGE& get_block_headers_range, rpc_context context);
@@ -271,6 +305,16 @@ class core_rpc_server {
             const eth::bls_public_key& blspk,
             bool is_bt,
             std::function<void(const service_nodes::service_node_info&)> extra_call = nullptr);
+    void add_event_sn_info(
+            json& entry,
+            const crypto::public_key& pubkey,
+            bool is_bt,
+            std::function<void(const service_nodes::service_node_info&)> extra_call = nullptr);
+    void add_event_sn_details(
+            json& entry,
+            const crypto::public_key& pubkey,
+            bool is_bt,
+            std::function<void(const service_nodes::service_node_info&)> extra_call);
     void add_event_details(
             GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV2& newsn);
     void add_event_details(
@@ -285,6 +329,28 @@ class core_rpc_server {
             const eth::event::StakingRequirementUpdated& stake_upd);
     void add_event_details(
             GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurge& purge);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV3& newsn);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            json&& entry,
+            const eth::event::ServiceNodeExitRequestV2& exit_req);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodeExitV2& exit);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            json&& entry,
+            const eth::event::StakingRequirementUpdatedV2& stake_upd);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurgeV2& purge);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            json&& entry,
+            const eth::event::BLS381PubkeysLoaded& loaded);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            json&& entry,
+            const eth::event::BLS381Activated& activation);
 
     core& m_core;
     nodetool::node_server& m_p2p;

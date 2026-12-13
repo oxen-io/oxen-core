@@ -44,6 +44,7 @@
 #include <variant>
 
 #include "blockchain_db/sqlite/rewards_db.h"
+#include "bls/bls381.h"
 #include "bls/bls_aggregator.h"
 #include "bls/bls_crypto.h"
 #include "common/command_line.h"
@@ -68,6 +69,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_config.h"
+#include "cryptonote_core/bls381_registration.h"
 #include "cryptonote_core/oxen_name_system.h"
 #include "cryptonote_core/pulse.h"
 #include "cryptonote_core/service_node_rules.h"
@@ -835,6 +837,59 @@ namespace {
             set("type", "ethereum_service_node_purge");
             set("l2_height", x.l2_height);
             set("bls_pubkey", x.bls_pubkey);
+        }
+        void operator()(const eth::event::NewServiceNodeV3& x) {
+            set("type", "ethereum_new_service_node_v3");
+            set("l2_height", x.l2_height);
+            set("bls381_pubkey", x.bls381_pubkey);
+            set("service_node_pubkey", x.sn_pubkey);
+            set("signature", x.ed_signature);
+            set("fee", x.fee);
+            auto contributors = json::array();
+            for (auto& contributor : x.contributors) {
+                auto& c = contributors.emplace_back();
+                c["address"] = "{}"_format(contributor.address);
+                c["beneficiary"] = "{}"_format(contributor.beneficiary);
+                c["amount"] = contributor.amount;
+            }
+            set("contributors", contributors);
+        }
+        void operator()(const eth::event::ServiceNodeExitRequestV2& x) {
+            set("type", "ethereum_service_node_exit_request_v2");
+            set("l2_height", x.l2_height);
+            set("service_node_pubkey", x.sn_pubkey);
+        }
+        void operator()(const eth::event::ServiceNodeExitV2& x) {
+            set("type", "ethereum_service_node_exit_v2");
+            set("l2_height", x.l2_height);
+            set("service_node_pubkey", x.sn_pubkey);
+            set("returned_amount", x.returned_amount);
+        }
+        void operator()(const eth::event::StakingRequirementUpdatedV2& x) {
+            set("type", "ethereum_staking_requirement_update_v2");
+            set("l2_height", x.l2_height);
+            set("staking_requirement", x.staking_requirement);
+        }
+        void operator()(const eth::event::ServiceNodePurgeV2& x) {
+            set("type", "ethereum_service_node_purge_v2");
+            set("l2_height", x.l2_height);
+            set("service_node_pubkey", x.sn_pubkey);
+        }
+        void operator()(const eth::event::BLS381PubkeysLoaded& x) {
+            set("type", "ethereum_bls381_pubkeys_loaded");
+            set("l2_height", x.l2_height);
+            auto pubkeys = json::array();
+            for (const auto& [sn_pubkey, bls381_pubkey] : x.pubkeys) {
+                json_binary_proxy p{pubkeys.emplace_back(), format};
+                p["service_node_pubkey"] = sn_pubkey;
+                p["bls381_pubkey"] = bls381_pubkey;
+            }
+            set("bls381_pubkeys", std::move(pubkeys));
+        }
+        void operator()(const eth::event::BLS381Activated& x) {
+            set("type", "ethereum_bls381_activated");
+            set("l2_height", x.l2_height);
+            set("total_nodes", x.total_nodes);
         }
 
         // Ignore these fields:
@@ -2034,6 +2089,8 @@ void core_rpc_server::invoke(GET_SERVICE_NODE_STATUS& sns, rpc_context) {
         rhex["pubkey_ed25519"] = keys.pub_ed25519;
         rhex["pubkey_x25519"] = keys.pub_x25519;
         rhex["pubkey_bls"] = keys.pub_bls;
+        if (keys.pub_bls381)
+            rhex["pubkey_bls381"] = keys.pub_bls381;
     }
 }
 
@@ -2616,73 +2673,122 @@ void core_rpc_server::invoke(
     get_service_node_blacklisted_key_images.response["blacklist"] = blacklist;
 }
 
-// Completes a BLS signing RPC with the aggregated signature, once the contract has said which
-// nodes didn't sign.  The responder's error is set from the start (see preset_bls_error): this
-// replaces it with a more specific one on a known failure, and clears it only once the response is
-// complete, so that no other way of not getting there can send an empty result.
-void set_contract_signature(
+// Fetches the rewards contract's node list in the form that match_contract takes for scheme S, then
+// calls `got` with it, or `failed` with the error to send.
+static void fetch_contract_nodes(
+        eth::L2Tracker& l2_tracker,
+        eth::bn254_scheme,
+        std::function<void(std::vector<eth::contract_node<eth::bn254_scheme>>)> got,
+        std::function<void(std::string)> failed) {
+    l2_tracker.get_all_service_node_ids(
+            std::nullopt,
+            [got = std::move(got),
+             failed = std::move(failed)](std::optional<eth::ServiceNodeIDs> ids) {
+                if (!ids)
+                    return failed("Failed to retrieve contract pubkey list");
+                std::vector<eth::contract_node<eth::bn254_scheme>> nodes;
+                nodes.reserve(ids->size());
+                for (const auto& [id, pubkey] : *ids)
+                    nodes.push_back({id, pubkey, pubkey});
+                got(std::move(nodes));
+            });
+}
+
+static void fetch_contract_nodes(
+        eth::L2Tracker& l2_tracker,
+        eth::bls381_scheme,
+        std::function<void(std::vector<eth::contract_node<eth::bls381_scheme>>)> got,
+        std::function<void(std::string)> failed) {
+    l2_tracker.get_all_service_node_ids_v2(
+            std::nullopt,
+            [got = std::move(got), failed = std::move(failed)](
+                    std::optional<eth::ServiceNodeIDsV2> ids, bool unsupported) {
+                if (unsupported)
+                    return failed(
+                            "The rewards contract does not support allServiceNodeIDsV2(): it has "
+                            "not been upgraded for BLS12-381 signatures");
+                if (!ids)
+                    return failed("Failed to retrieve contract pubkey list");
+                std::vector<eth::contract_node<eth::bls381_scheme>> nodes;
+                nodes.reserve(ids->size());
+                for (const auto& node : *ids)
+                    nodes.push_back({node.id, node.ed25519_pubkey, node.bls381_pubkey});
+                got(std::move(nodes));
+            });
+}
+
+// Sets the fields of a BN254 signing response that carry the signature.
+static void set_signature_fields(
         nlohmann::json& response,
         tools::json_binary_proxy& response_hex,
-        std::shared_ptr<const eth::bls_aggregate_signed> sig_ptr,
+        const std::vector<uint8_t>& message,
+        const eth::contract_signature<eth::bn254_scheme>& sig) {
+    response_hex["msg_to_sign"] =
+            std::string_view(reinterpret_cast<const char*>(message.data()), message.size());
+    response_hex["aggregate_pubkey"] = sig.aggregate_pubkey;
+    response_hex["signature"] = sig.signature;
+    response["non_signer_indices"] = sig.non_signer_ids;
+}
+
+void set_signature_fields(
+        nlohmann::json& response,
+        tools::json_binary_proxy& response_hex,
+        const std::vector<uint8_t>& message,
+        const eth::contract_signature<eth::bls381_scheme>& sig) {
+    response_hex["message"] =
+            std::string_view(reinterpret_cast<const char*>(message.data()), message.size());
+    response_hex["aggregate_pubkey"] = eth::bls381::uncompress(sig.aggregate_pubkey);
+    response_hex["signature"] = eth::bls381::uncompress(sig.signature);
+    response["non_signer_indices"] = sig.non_signer_ids;
+}
+
+// Completes a BLS signing RPC with the aggregated signature, once the contract's node list has said
+// which nodes didn't sign.  The responder's error is set from the start (see preset_bls_error):
+// this replaces it with a more specific one on a known failure, and clears it only once the
+// response is complete, so that no other way of not getting there can send an empty result.
+template <eth::bls_scheme S>
+static void set_contract_signature(
+        nlohmann::json& response,
+        tools::json_binary_proxy& response_hex,
+        std::shared_ptr<const eth::aggregate_signed<S>> sig_ptr,
         eth::L2Tracker& l2_tracker,
         std::shared_ptr<responder> responder,
         std::function<void()> success_cb) {
-    auto& sig = *sig_ptr;
-
-    if (!sig.signature) {
+    if (!sig_ptr->signature) {
         responder->error.emplace(
                 ERROR_BLS_SIG, "Failed to obtain a BLS signature from the network");
         return;
     }
 
     try {
-        l2_tracker.get_non_signers(
-                std::ranges::views::keys(sig.signatures),
+        fetch_contract_nodes(
+                l2_tracker,
+                S{},
                 [&response, &response_hex, sig_ptr, responder, success_cb = std::move(success_cb)](
-                        std::optional<eth::NonSigners> non_signers) {
-                    if (!non_signers) {
+                        std::vector<eth::contract_node<S>> nodes) {
+                    try {
+                        auto sig = eth::match_contract<S>(*sig_ptr, nodes);
+                        log::debug(
+                                logcat,
+                                "{} aggregate pubkey for the contract: {}, signature: {}, {} "
+                                "non-signers",
+                                S::name,
+                                sig.aggregate_pubkey,
+                                sig.signature,
+                                sig.non_signer_ids.size());
+                        response["status"] = STATUS_OK;
+                        set_signature_fields(response, response_hex, sig_ptr->message, sig);
+                    } catch (const std::exception& e) {
                         responder->error.emplace(
-                                ERROR_BLS_SIG, "Failed to retrieve contract pubkey list");
+                                ERROR_BLS_SIG,
+                                "Failed to match the signatures with the contract: {}"_format(
+                                        e.what()));
                         return;
                     }
-
-                    response["status"] = STATUS_OK;
-                    auto& sig = *sig_ptr;
-                    response_hex["msg_to_sign"] = std::string_view(
-                            reinterpret_cast<const char*>(sig.msg_to_sign.data()),
-                            sig.msg_to_sign.size());
-
-                    if (const auto& unwanted = non_signers->unwanted; !unwanted.empty()) {
-                        log::debug(
-                                logcat,
-                                "Found {} unwanted BLS signatures from non-contract pubkeys; "
-                                "de-aggregating them",
-                                unwanted.size());
-                        eth::pubkey_aggregator pk_agg;
-                        eth::signature_aggregator sig_agg;
-                        pk_agg.add(sig.aggregate_pubkey);
-                        sig_agg.add(sig.signature);
-                        for (auto& remove_pk : unwanted) {
-                            pk_agg.subtract(remove_pk);
-                            sig_agg.subtract(sig.signatures.at(remove_pk));
-                        }
-                        auto final_pk = pk_agg.get();
-                        auto final_sig = sig_agg.get();
-                        response_hex["aggregate_pubkey"] = final_pk;
-                        response_hex["signature"] = final_sig;
-                        log::debug(
-                                logcat,
-                                "Final BLS aggregate pubkey: {}, signature: {}",
-                                final_pk,
-                                final_sig);
-                    } else {
-                        response_hex["aggregate_pubkey"] = sig.aggregate_pubkey;
-                        response_hex["signature"] = sig.signature;
-                    }
-                    response["non_signer_indices"] = std::move(non_signers->missing_ids);
                     success_cb();
                     responder->error.reset();
-                });
+                },
+                [responder](std::string error) { responder->error.emplace(ERROR_BLS_SIG, error); });
     } catch (const std::exception& e) {
         responder->error.emplace(
                 ERROR_BLS_SIG, "Failed to retrieve contract pubkey list: {}"_format(e.what()));
@@ -2720,7 +2826,7 @@ void core_rpc_server::invoke(
                 [&rpc, keepalive = std::move(keepalive), &l2 = m_core.l2_tracker()](
                         std::shared_ptr<const eth::bls_rewards_response> response_ptr) mutable {
                     auto& response = *response_ptr;
-                    set_contract_signature(
+                    set_contract_signature<eth::bn254_scheme>(
                             rpc.response,
                             rpc.response_hex,
                             std::move(response_ptr),
@@ -2778,7 +2884,7 @@ void core_rpc_server::invoke(
                         std::shared_ptr<const eth::bls_exit_liquidation_response>
                                 response_ptr) mutable {
                     auto& response = *response_ptr;
-                    set_contract_signature(
+                    set_contract_signature<eth::bn254_scheme>(
                             rpc.response,
                             rpc.response_hex,
                             std::move(response_ptr),
@@ -2786,7 +2892,67 @@ void core_rpc_server::invoke(
                             std::move(keepalive),
                             [&rpc, &response] {
                                 rpc.response["timestamp"] = response.timestamp;
-                                rpc.response_hex["bls_pubkey"] = response.remove_pubkey;
+                                rpc.response_hex["bls_pubkey"] = response.subject;
+                            });
+                });
+    } catch (const std::exception& e) {
+        throw rpc_error{ERROR_BLS_SIG, e.what()};
+    }
+}
+//------------------------------------------------------------------------------------------------------------------------------
+void core_rpc_server::invoke(
+        BLS381_REWARDS_REQUEST& rpc, rpc_context, std::shared_ptr<responder> keepalive) {
+    require_l2_provider(m_core);
+    preset_bls_error(*keepalive);
+
+    try {
+        if (rpc.request.height <= 0)
+            rpc.request.height += m_core.blockchain.get_current_blockchain_height() - 1;
+
+        m_core.bls381_rewards_request(
+                rpc.request.address,
+                static_cast<uint64_t>(rpc.request.height),
+                [&rpc, keepalive = std::move(keepalive), &l2 = m_core.l2_tracker()](
+                        std::shared_ptr<const eth::bls381_rewards_response> response_ptr) mutable {
+                    auto& response = *response_ptr;
+                    set_contract_signature<eth::bls381_scheme>(
+                            rpc.response,
+                            rpc.response_hex,
+                            std::move(response_ptr),
+                            l2,
+                            std::move(keepalive),
+                            [&rpc, &response] {
+                                rpc.response["address"] = "{}"_format(response.addr);
+                                rpc.response["amount"] = response.amount;
+                                rpc.response["height"] = response.height;
+                            });
+                });
+    } catch (const std::exception& e) {
+        throw rpc_error{ERROR_BLS_SIG, e.what()};
+    }
+}
+//------------------------------------------------------------------------------------------------------------------------------
+void core_rpc_server::invoke(
+        BLS381_EXIT_REQUEST& rpc, rpc_context, std::shared_ptr<responder> keepalive) {
+    require_l2_provider(m_core);
+    preset_bls_error(*keepalive);
+
+    try {
+        m_core.bls381_exit_request(
+                rpc.request.pubkey,
+                rpc.request.liquidate,
+                [&rpc, keepalive = std::move(keepalive), &l2 = m_core.l2_tracker()](
+                        std::shared_ptr<const eth::bls381_exit_response> response_ptr) mutable {
+                    auto& response = *response_ptr;
+                    set_contract_signature<eth::bls381_scheme>(
+                            rpc.response,
+                            rpc.response_hex,
+                            std::move(response_ptr),
+                            l2,
+                            std::move(keepalive),
+                            [&rpc, &response] {
+                                rpc.response_hex["pubkey"] = response.subject;
+                                rpc.response["timestamp"] = response.timestamp;
                             });
                 });
     } catch (const std::exception& e) {
@@ -2805,6 +2971,12 @@ void core_rpc_server::invoke(CONTRACT_REGISTRATION& rpc, rpc_context) {
     rpc.response_hex["bls_signature"] = response.proof_of_possession;
     rpc.response_hex["service_node_pubkey"] = response.sn_pubkey;
     rpc.response_hex["service_node_signature"] = response.ed_signature;
+
+    const auto bls381 = bls381_registration::sign(
+            m_core.get_nettype(), m_core.get_service_keys(), rpc.request.operator_address);
+    rpc.response_hex["bls381_pubkey"] = bls381.pubkey;
+    rpc.response_hex["bls381_signature"] = bls381.proof_of_possession;
+    rpc.response_hex["service_node_signature_v2"] = bls381.ed_signature_v2;
 }
 //------------------------------------------------------------------------------------------------------------------------------
 void core_rpc_server::invoke(GET_SERVICE_KEYS& get_service_keys, rpc_context) {
@@ -2815,6 +2987,8 @@ void core_rpc_server::invoke(GET_SERVICE_KEYS& get_service_keys, rpc_context) {
     get_service_keys.response_hex["service_node_x25519_pubkey"] = keys.pub_x25519;
     if (keys.pub_bls)
         get_service_keys.response_hex["service_node_bls_pubkey"] = keys.pub_bls;
+    if (keys.pub_bls381)
+        get_service_keys.response_hex["service_node_bls381_pubkey"] = keys.pub_bls381;
     get_service_keys.response["is_service_node"] = m_core.service_node();
     get_service_keys.response["status"] = STATUS_OK;
 }
@@ -2858,6 +3032,29 @@ static void set_if_requested(
         dict[key] = std::forward<T>(value);
     if constexpr (sizeof...(More) > 0)
         set_if_requested(reqed, dict, std::forward<More>(more)...);
+}
+
+void set_bls381_pubkey_fields(
+        nlohmann::json& entry,
+        json_binary_proxy::fmt format,
+        const std::unordered_set<std::string>& reqed,
+        const eth::bls381_public_key& recorded_pubkey,
+        const eth::bls381_public_key& proof_pubkey) {
+    const auto& pubkey = recorded_pubkey ? recorded_pubkey : proof_pubkey;
+    if (!pubkey)
+        return;
+    json_binary_proxy binary{entry, format};
+    set_if_requested(reqed, binary, "pubkey_bls381", pubkey);
+    if (requested(reqed, "pubkey_bls381_uncompressed")) {
+        // A recorded key is always valid, and so is a proof's (whose signature was verified with
+        // it), but an RPC request must not fail if that is ever not so.
+        try {
+            binary["pubkey_bls381_uncompressed"] = eth::bls381::uncompress(pubkey);
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    if (!recorded_pubkey)
+        set_if_requested(reqed, entry, "pubkey_bls381_proofonly", true);
 }
 
 //------------------------------------------------------------------------------------------------------------------------------
@@ -2984,6 +3181,9 @@ void core_rpc_server::fill_sn_response_entry(
             binary["pubkey_x25519"] = service_nodes::snpk_to_xpk(sn_pubkey);
     }
 
+    // The BLS12-381 key of the node's latest proof (or, for this node, its own key).
+    eth::bls381_public_key proof_bls381{};
+
     // FIXME: accessing proofs one-by-one like this is kind of gross.
     m_core.service_node_list.access_proof(sn_pubkey, [&](const auto& proof) {
         if (m_core.service_node() && m_core.get_service_keys().pub == sn_pubkey) {
@@ -3021,6 +3221,7 @@ void core_rpc_server::fill_sn_response_entry(
                     "pubkey_x25519",
                     m_core.get_service_keys().pub_x25519);
             set_if_requested(reqed, binary, "pubkey_bls", m_core.get_service_keys().pub_bls);
+            proof_bls381 = m_core.get_service_keys().pub_bls381;
         } else {
             if (proof.proof->public_ip != oxen::quic::ipv4{} || oxen10_compat_fields)
                 set_if_requested(
@@ -3058,6 +3259,7 @@ void core_rpc_server::fill_sn_response_entry(
             } else if (proof.proof->pubkey_bls) {
                 set_if_requested(reqed, binary, "pubkey_bls", proof.proof->pubkey_bls);
             }
+            proof_bls381 = proof.proof->pubkey_bls381;
         }
 
         auto system_now = std::chrono::system_clock::now();
@@ -3125,6 +3327,8 @@ void core_rpc_server::fill_sn_response_entry(
             entry["timesync_tests"] = json::array({proof.timesync_status.size() - fails, fails});
         }
     });
+
+    set_bls381_pubkey_fields(entry, binary_format, reqed, info.bls381_public_key, proof_bls381);
 
     if (requested(reqed, "contributors")) {
         bool want_locked_c = requested(reqed, "locked_contributions");
@@ -3239,38 +3443,36 @@ void core_rpc_server::invoke(GET_SERVICE_NODES& sns, rpc_context) {
                 sns.request.oxen10_compat_fields);
 }
 
+bool dumps_uptime_proof(const uptime_proof::Proof& proof, bool registered, bool recently_removed) {
+    return !proof.serialized_proof.empty() && (registered || recently_removed);
+}
+
 void core_rpc_server::invoke(GET_ALL_UPTIME_PROOFS& req, rpc_context) {
+    if (!m_core.keep_uptime_proofs())
+        throw rpc_error{
+                ERROR_UPTIME_PROOFS_NOT_KEPT,
+                "Not available on this node: it was not started with --keep-uptime-proofs"};
+
     req.response["status"] = STATUS_OK;
-    req.response["proofs"] = json::array();
+    auto& proofs = (req.response["proofs"] = json::array());
 
-    m_core.service_node_list.for_each_proof(
-            [&req, this](const service_nodes::proof_info& proof_info) {
-                const auto& proof = *proof_info.proof;
-                if (!m_core.service_node_list.is_funded_service_node(proof.pubkey())) {
-                    log::debug(
-                            logcat,
-                            "have proof for non-funded service node {}, ignoring",
-                            proof.pubkey_ed25519);
-                    return;
-                }
-
-                if (proof.serialized_proof.empty()) {
-                    log::debug(
-                            logcat,
-                            "have yet to receive (and keep serialized) proof for {}",
-                            proof.pubkey_ed25519);
-                    return;
-                }
-                auto entry = json::object();
-                tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
-                entry_hex["proof"] = proof.serialized_proof;
-                entry_hex["pubkey"] = proof.pubkey_ed25519;
-                entry_hex["pubkey_ed25519"] = proof.pubkey_ed25519;
-                entry_hex["sig_ed25519"] = proof.sig_ed25519;
-                entry_hex["pubkey_bls"] = proof.pubkey_bls;
-                entry_hex["pop_bls"] = proof.pop_bls;
-                req.response["proofs"].push_back(std::move(entry));
-            });
+    m_core.service_node_list.for_each_proof([&](const service_nodes::proof_info& proof_info) {
+        const auto& proof = *proof_info.proof;
+        const auto& snl = m_core.service_node_list;
+        if (!dumps_uptime_proof(
+                    proof,
+                    snl.is_funded_service_node(proof.pubkey()),
+                    snl.is_recently_removed_node(proof.pubkey())))
+            return;
+        auto& entry = proofs.emplace_back(json::object());
+        tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
+        entry_hex["pubkey_ed25519"] = proof.pubkey_ed25519;
+        if (proof.pubkey_bls381)
+            entry_hex["pubkey_bls381"] = proof.pubkey_bls381;
+        entry_hex["proof"] = proof.serialized_proof;
+        if (proof.sig_ed25519)
+            entry_hex["ed_sig"] = proof.sig_ed25519;
+    });
 }
 
 // Sets the "registered" or "recently_removed" key to the SN info or recently removed info,
@@ -3287,10 +3489,28 @@ void core_rpc_server::add_event_sn_info(
     tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
     entry_hex["bls_pubkey"] = blspk;
 
-    const auto pubkey = m_core.service_node_list.find_public_key(blspk);
-    if (!pubkey)
-        return;
+    if (const auto pubkey = m_core.service_node_list.find_public_key(blspk))
+        add_event_sn_details(entry, pubkey, is_bt, std::move(extra_call));
+}
 
+// Like the above, for an event that names the node by its pubkey: sets the "sn_pubkey" field, and
+// the "registered" or "recently_removed" key if the node is one of those.
+void core_rpc_server::add_event_sn_info(
+        json& entry,
+        const crypto::public_key& pubkey,
+        bool is_bt,
+        std::function<void(const service_nodes::service_node_info&)> extra_call) {
+
+    tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
+    entry_hex["sn_pubkey"] = pubkey;
+    add_event_sn_details(entry, pubkey, is_bt, std::move(extra_call));
+}
+
+void core_rpc_server::add_event_sn_details(
+        json& entry,
+        const crypto::public_key& pubkey,
+        bool is_bt,
+        std::function<void(const service_nodes::service_node_info&)> extra_call) {
     auto top_height = m_core.blockchain.get_tail_id().first;
     auto removable = m_core.blockchain.get_removable_nodes();
 
@@ -3384,6 +3604,75 @@ void core_rpc_server::add_event_details(
     add_event_sn_info(entry, purge.bls_pubkey, pending.is_bt());
     pending.response["purges"].push_back(std::move(entry));
 }
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV3& newsn) {
+    add_event_sn_info(entry, newsn.sn_pubkey, pending.is_bt());
+
+    pending.response["registrations"].push_back(std::move(entry));
+    auto& res = pending.response["registrations"].back();
+    auto res_hex = pending.response_hex["registrations"].back();
+    res_hex["bls381_pubkey"] = newsn.bls381_pubkey;
+    res_hex["signature"] = newsn.ed_signature;
+    res["fee"] = newsn.fee * 0.01;
+    res["contributors"] = json::array();
+    auto& contr = res["contributors"];
+    for (const auto& it : newsn.contributors)
+        contr.push_back(json{
+                {"amount", it.amount},
+                {"address", "{}"_format(it.address)},
+                {"beneficiary", "{}"_format(it.beneficiary)},
+        });
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending,
+        json&& entry,
+        const eth::event::ServiceNodeExitRequestV2& exit_req) {
+    add_event_sn_info(entry, exit_req.sn_pubkey, pending.is_bt());
+    pending.response["unlocks"].push_back(std::move(entry));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodeExitV2& exit) {
+    bool is_liquidation = false;
+    add_event_sn_info(entry, exit.sn_pubkey, pending.is_bt(), [&](const auto& info) {
+        is_liquidation = info.staking_requirement == exit.returned_amount;
+    });
+
+    entry["returned_amount"] = exit.returned_amount;
+    pending.response[is_liquidation ? "liquidations" : "exits"].push_back(std::move(entry));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending,
+        json&& entry,
+        const eth::event::StakingRequirementUpdatedV2& stake_upd) {
+    entry["new_staking_requirement"] = stake_upd.staking_requirement;
+    entry["current_staking_requirement"] = m_core.service_node_list.get_staking_requirement();
+    pending.response["staking_requirement_updates"].push_back(std::move(entry));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurgeV2& purge) {
+    add_event_sn_info(entry, purge.sn_pubkey, pending.is_bt());
+    pending.response["purges"].push_back(std::move(entry));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::BLS381PubkeysLoaded& loaded) {
+    pending.response["bls381_pubkeys_loaded"].push_back(std::move(entry));
+    auto& res = pending.response["bls381_pubkeys_loaded"].back();
+    res["pubkeys"] = json::array();
+    auto& pubkeys = res["pubkeys"];
+    for (const auto& [sn_pubkey, bls381_pubkey] : loaded.pubkeys) {
+        json_binary_proxy p{
+                pubkeys.emplace_back(),
+                pending.is_bt() ? json_binary_proxy::fmt::bt : json_binary_proxy::fmt::hex};
+        p["service_node_pubkey"] = sn_pubkey;
+        p["bls381_pubkey"] = bls381_pubkey;
+    }
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::BLS381Activated& activation) {
+    entry["total_nodes"] = activation.total_nodes;
+    entry["all_have_bls381_pubkeys"] = m_core.service_node_list.all_registered_have_bls381_key();
+    pending.response["bls381_activations"].push_back(std::move(entry));
+}
 
 //------------------------------------------------------------------------------------------------------------------------------
 void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
@@ -3395,7 +3684,9 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
           "exits"s,
           "liquidations"s,
           "staking_requirement_updates"s,
-          "purges"s})
+          "purges"s,
+          "bls381_pubkeys_loaded"s,
+          "bls381_activations"s})
         pending.response[k] = json::array();
 
     using conf_info = service_nodes::service_node_list::unconfirmed_l2_tx;
@@ -3403,7 +3694,6 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
                                  const Event& event, const conf_info& info) {
         json base_entry{
                 {"l2_height", event.l2_height},
-                {"chain_id", event.chain_id},
                 {"height", info.height_added},
                 {"confirmations", info.confirmations / (double)info.FULL_SCORE},
                 {"denials", info.denials / (double)info.FULL_SCORE},
@@ -3411,6 +3701,8 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
                  (std::max(info.denials * 2, info.denials + 5 * info.FULL_SCORE) -
                   info.confirmations) /
                          (double)info.FULL_SCORE}};
+        if constexpr (std::derived_from<Event, eth::event::LegacyL2StateChange>)
+            base_entry["chain_id"] = event.chain_id;
         add_event_details(pending, std::move(base_entry), event);
     };
 

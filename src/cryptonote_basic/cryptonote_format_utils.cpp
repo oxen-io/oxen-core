@@ -987,55 +987,24 @@ bool add_burned_amount_to_tx_extra(std::vector<uint8_t>& tx_extra, uint64_t burn
 }
 //---------------------------------------------------------------
 bool add_l2_event_to_tx_extra(
-        std::vector<uint8_t>& tx_extra, const eth::event::NewServiceNodeV2& new_service_node) {
-    tx_extra_field field = new_service_node;
-    if (!add_tx_extra_field_to_tx_extra(tx_extra, field)) {
-        log::info(logcat, "failed to serialize tx extra for new service node transaction");
-        return false;
-    }
-    return true;
-}
-//---------------------------------------------------------------
-bool add_l2_event_to_tx_extra(
-        std::vector<uint8_t>& tx_extra, const eth::event::ServiceNodeExitRequest& exit_request) {
-    tx_extra_field field = exit_request;
-    if (!add_tx_extra_field_to_tx_extra(tx_extra, field)) {
-        log::info(
-                logcat, "failed to serialize tx extra for service node leave request transaction");
-        return false;
-    }
-    return true;
-}
-//---------------------------------------------------------------
-bool add_l2_event_to_tx_extra(
-        std::vector<uint8_t>& tx_extra, const eth::event::ServiceNodeExit& exit_data) {
-    tx_extra_field field = exit_data;
-    if (!add_tx_extra_field_to_tx_extra(tx_extra, field)) {
-        log::info(logcat, "failed to serialize tx extra for service node exit transaction");
-        return false;
-    }
-    return true;
-}
-//---------------------------------------------------------------
-bool add_l2_event_to_tx_extra(
-        std::vector<uint8_t>& tx_extra, const eth::event::StakingRequirementUpdated& req_data) {
-    tx_extra_field field = req_data;
-    if (!add_tx_extra_field_to_tx_extra(tx_extra, field)) {
-        log::info(
-                logcat, "failed to serialize tx extra for staking requirement update transaction");
-        return false;
-    }
-    return true;
-}
-//---------------------------------------------------------------
-bool add_l2_event_to_tx_extra(
-        std::vector<uint8_t>& tx_extra, const eth::event::ServiceNodePurge& purge_data) {
-    tx_extra_field field = purge_data;
-    if (!add_tx_extra_field_to_tx_extra(tx_extra, field)) {
-        log::info(logcat, "failed to serialize tx extra for service node purge transaction");
-        return false;
-    }
-    return true;
+        std::vector<uint8_t>& tx_extra, const eth::event::StateChangeVariant& event) {
+    return std::visit(
+            [&tx_extra]<typename Event>(const Event& e) {
+                if constexpr (std::is_same_v<Event, std::monostate>) {
+                    return false;
+                } else {
+                    tx_extra_field field = e;
+                    if (!add_tx_extra_field_to_tx_extra(tx_extra, field)) {
+                        log::info(
+                                logcat,
+                                "failed to serialize tx extra for L2 {} transaction",
+                                Event::description);
+                        return false;
+                    }
+                    return true;
+                }
+            },
+            event);
 }
 //---------------------------------------------------------------
 bool get_inputs_money_amount(const transaction& tx, uint64_t& money) {

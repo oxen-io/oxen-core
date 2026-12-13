@@ -52,7 +52,9 @@
 #include "blockchain.h"
 #include "blockchain_db/history.h"
 #include "blockchain_db/sqlite/rewards_db.h"
+#include "bls/bls381.h"
 #include "bls/bls_crypto.h"
+#include "bls381_registration.h"
 #include "common/i18n.h"
 #include "common/lock.h"
 #include "common/random.h"
@@ -469,6 +471,26 @@ service_node_list::service_node_list(cryptonote::Blockchain& blockchain) :
 // visible. `service_node_list_transient_storage` uses the pimpl pattern to hide the decl.
 service_node_list::~service_node_list() = default;
 
+std::optional<std::string> own_bls381_key_mismatch(
+        const service_node_keys& keys, const eth::bls381_public_key& recorded) {
+    if (!recorded || recorded == keys.pub_bls381)
+        return std::nullopt;
+    return "BLS12-381 key mismatch: this service node's own BLS12-381 pubkey is {}, but the pubkey "
+           "recorded for it from the rewards contract is {}.  The network will reject every uptime "
+           "proof from this service node until the rewards contract owner reloads the correct "
+           "key."_format(keys.pub_bls381, recorded);
+}
+
+// Logs the error for this service node's own BLS12-381 key differing from `recorded`, if it does.
+static void log_own_bls381_key_mismatch(
+        const service_node_keys* keys, const eth::bls381_public_key& recorded) {
+    if (!keys)
+        return;
+    if (auto mismatch = own_bls381_key_mismatch(*keys, recorded))
+        log::error(
+                globallogcat, fg(fmt::terminal_color::red) | fmt::emphasis::bold, "{}", *mismatch);
+}
+
 void service_node_list::init() {
     std::lock_guard lock(m_sn_mutex);
     if (blockchain.get_network_version() < hf::hf9_service_nodes) {
@@ -495,6 +517,11 @@ void service_node_list::init() {
     }
 
     verify_rewards_db_values(blockchain, m_state);
+
+    if (m_service_node_keys)
+        if (auto it = m_state.service_nodes_infos.find(m_service_node_keys->pub);
+            it != m_state.service_nodes_infos.end())
+            log_own_bls381_key_mismatch(m_service_node_keys, it->second->bls381_public_key);
 }
 
 template <std::predicate<const service_node_info&> UnaryPredicate>
@@ -770,7 +797,7 @@ static std::string log_registration_details(
             reg.eth_contributions.size());
 
     for (size_t index = 0; index < reg.eth_contributions.size(); index++) {
-        const eth::event::ContributorV2& contrib = reg.eth_contributions[index];
+        const eth::event::Contributor& contrib = reg.eth_contributions[index];
         fmt::format_to(
                 std::back_inserter(buffer),
                 "  - {:02} [{}, {}, {}]\n",
@@ -780,7 +807,10 @@ static std::string log_registration_details(
                 contrib.amount);
     }
 
-    fmt::format_to(std::back_inserter(buffer), "- BLS Pubkey:      {}\n", reg.bls_pubkey);
+    if (reg.bls381_pubkey)
+        fmt::format_to(std::back_inserter(buffer), "- BLS381 Pubkey:   {}\n", reg.bls381_pubkey);
+    else
+        fmt::format_to(std::back_inserter(buffer), "- BLS Pubkey:      {}\n", reg.bls_pubkey);
 
     std::string result = fmt::to_string(buffer);
     return result;
@@ -791,7 +821,22 @@ static registration_details eth_reg_v2_details(
     registration_details reg{};
     reg.service_node_pubkey = registration.sn_pubkey;
     reg.bls_pubkey = registration.bls_pubkey;
-    reg.eth_contributions = registration.contributors;
+    reg.eth_contributions.assign(
+            registration.contributors.begin(), registration.contributors.end());
+    reg.hf = static_cast<uint64_t>(hf_version);
+    reg.uses_portions = false;
+    reg.fee = registration.fee;
+    reg.ed_signature = registration.ed_signature;
+    return reg;
+}
+
+static registration_details eth_reg_v3_details(
+        hf hf_version, const eth::event::NewServiceNodeV3& registration) {
+    registration_details reg{};
+    reg.service_node_pubkey = registration.sn_pubkey;
+    reg.bls381_pubkey = registration.bls381_pubkey;
+    reg.eth_contributions.assign(
+            registration.contributors.begin(), registration.contributors.end());
     reg.hf = static_cast<uint64_t>(hf_version);
     reg.uses_portions = false;
     reg.fee = registration.fee;
@@ -856,7 +901,7 @@ void validate_registration(
                 reg.eth_contributions.begin(),
                 reg.eth_contributions.end(),
                 std::back_inserter(extracted_amounts),
-                [](const eth::event::ContributorV2& item) { return item.amount; });
+                [](const eth::event::Contributor& item) { return item.amount; });
     } else {
         if (reg.reserved.empty())
             throw invalid_registration{"No operator contribution given"};
@@ -945,6 +990,25 @@ void validate_registration_signature(const registration_details& registration) {
             throw invalid_registration{
                     "Registration signature verification failed for pubkey/hash: {}/{}"_format(
                             registration.service_node_pubkey, hash)};
+    } else if (registration.bls381_pubkey) {
+        bls381_registration::ed25519_v2_message msg;
+        try {
+            msg = bls381_registration::make_ed25519_v2_message(
+                    crypto::ed25519_public_key{registration.service_node_pubkey},
+                    eth::bls381::uncompress(registration.bls381_pubkey));
+        } catch (const std::invalid_argument& e) {
+            throw invalid_registration{"Invalid BLS12-381 pubkey {} in registration: {}"_format(
+                    registration.bls381_pubkey, e.what())};
+        }
+        if (crypto_sign_ed25519_verify_detached(
+                    registration.ed_signature.data(),
+                    msg.data(),
+                    msg.size(),
+                    registration.service_node_pubkey.data()) != 0) {
+            throw invalid_registration{
+                    "Registration signature verification failed for pubkey/bls381key: {}/{}"_format(
+                            registration.service_node_pubkey, registration.bls381_pubkey)};
+        }
     } else {  // feature::ETH_BLS:
         auto reg_msg = get_eth_registration_message_for_signing(registration);
         // Don't need a direct crypto::check_key here because libsodium verify already checks it
@@ -1852,15 +1916,13 @@ bool is_registration_tx(
 
 static std::pair<crypto::public_key, std::shared_ptr<service_node_info>>
 validate_ethereum_registration(
-        const eth::event::NewServiceNodeV2& new_sn,
+        const registration_details& reg,
         cryptonote::network_type nettype,
         hf hf_version,
         uint64_t block_height,
         uint32_t index,
         uint64_t staking_requirement) {
     ZoneScoped;
-    auto reg = eth_reg_v2_details(hf_version, new_sn);
-
     validate_registration(
             hf_version, nettype, staking_requirement, 0 /*block_timestamp not used in HF19+*/, reg);
     validate_registration_signature(reg);
@@ -1871,6 +1933,7 @@ validate_ethereum_registration(
     info.staking_requirement = staking_requirement;
     info.operator_ethereum_address = reg.eth_contributions[0].address;
     info.bls_public_key = reg.bls_pubkey;
+    info.bls381_public_key = reg.bls381_pubkey;
     assert(!reg.uses_portions);
     info.portions_for_operator =
             mul128_div64(reg.fee, cryptonote::old::STAKING_PORTIONS, cryptonote::STAKING_FEE_BASIS);
@@ -1888,7 +1951,7 @@ validate_ethereum_registration(
                 throw std::runtime_error(
                         "Invalid registration: Duplicate reserved address in registration for "
                         "SN {}:\n{}"_format(
-                                new_sn.sn_pubkey, log_registration_details(nettype, reg)));
+                                reg.service_node_pubkey, log_registration_details(nettype, reg)));
 
         auto& contributor = info.contributors.emplace_back();
         contributor.reserved = it->amount;
@@ -1996,29 +2059,6 @@ bool service_node_list::state_t::process_registration_tx(
 
     insert_info(key, std::move(info_ptr));
     return true;
-}
-
-static eth::event::StateChangeVariant get_event_from_tx(const cryptonote::transaction& tx) {
-    using namespace eth::event;
-    ZoneScoped;
-    StateChangeVariant result;
-    bool success = false;
-    if (tx.type == cryptonote::txtype::ethereum_new_service_node_v2)
-        success = cryptonote::get_field_from_tx_extra(tx.extra, result.emplace<NewServiceNodeV2>());
-    else if (tx.type == cryptonote::txtype::ethereum_service_node_exit_request)
-        success = cryptonote::get_field_from_tx_extra(
-                tx.extra, result.emplace<ServiceNodeExitRequest>());
-    else if (tx.type == cryptonote::txtype::ethereum_service_node_exit)
-        success = cryptonote::get_field_from_tx_extra(tx.extra, result.emplace<ServiceNodeExit>());
-    else if (tx.type == cryptonote::txtype::ethereum_staking_requirement_updated)
-        success = cryptonote::get_field_from_tx_extra(
-                tx.extra, result.emplace<StakingRequirementUpdated>());
-    else if (tx.type == cryptonote::txtype::ethereum_purge_missing_service_node)
-        success = cryptonote::get_field_from_tx_extra(tx.extra, result.emplace<ServiceNodePurge>());
-
-    if (!success)
-        result.emplace<std::monostate>();
-    return result;
 }
 
 // Helper primarily used for log messages to extract info about an incoming, unconfirmed eth state
@@ -2142,6 +2182,23 @@ static std::tuple<crypto::public_key, std::string, uint64_t> eth_tx_info(
                 }
             });
         }
+    } else {
+        // The events of the rewards contract's switch to BLS12-381 keys, and those that follow it,
+        // name the node by its pubkey and describe themselves.
+        std::visit(
+                [&]<typename Event>(const Event& e) {
+                    if constexpr (!std::is_same_v<Event, std::monostate>) {
+                        if constexpr (requires { e.sn_pubkey; })
+                            pk = e.sn_pubkey;
+                        if constexpr (std::is_same_v<
+                                              Event,
+                                              eth::event::StakingRequirementUpdatedV2>)
+                            val = e.staking_requirement;
+                        if (emit_text == EmitTextDescription::Yes)
+                            fmt::format_to(std::back_inserter(desc_buf), "{}", e);
+                    }
+                },
+                eth::extract_event(tx));
     }
 
     if (emit_text == EmitTextDescription::Yes)
@@ -2175,13 +2232,15 @@ void service_node_list::state_t::process_new_ethereum_tx(
                 snpk,
                 block_height,
                 type);
-    else if (tx.type == cryptonote::txtype::ethereum_staking_requirement_updated)
+    else if (
+            tx.type == cryptonote::txtype::ethereum_staking_requirement_updated ||
+            tx.type == cryptonote::txtype::ethereum_staking_requirement_updated_v2)
         log::info(
                 globallogcat,
                 "Service node staking requirement tx ({}) from ethereum changing to {} SESH"
                 " @ height: {}; awaiting confirmations",
-                cryptonote::print_money(val),
                 cryptonote::get_transaction_hash(tx),
+                cryptonote::print_money(val),
                 block_height);
     else
         log::info(
@@ -2204,31 +2263,67 @@ void service_node_list::state_t::process_new_ethereum_tx(
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::NewServiceNodeV2& new_sn, const confirm_metadata& confirm) {
     ZoneScoped;
-    confirm_result result = {};
-    if (service_nodes_infos.count(new_sn.sn_pubkey)) {
+    if (bls381_active) {
         log::warning(
                 logcat,
-                "Duplicate service node registration from ethereum for {} ignored",
+                "BN254 service node registration from ethereum for {} ignored: the rewards "
+                "contract has switched to BLS12-381 keys, and the node would have none",
                 new_sn.sn_pubkey);
-        return result;
+        return {};
     }
-    if (auto it = std::find_if(
-                service_nodes_infos.begin(),
-                service_nodes_infos.end(),
-                [&new_sn](const auto& p) { return p.second->bls_public_key == new_sn.bls_pubkey; });
-        it != service_nodes_infos.end()) {
+    if (std::any_of(service_nodes_infos.begin(), service_nodes_infos.end(), [&](const auto& p) {
+            return p.second->bls_public_key == new_sn.bls_pubkey;
+        })) {
         log::warning(
                 logcat,
                 "Duplicate BLS pubkey ({}) in confirmed service node registration for {}; "
                 "registration ignored",
                 new_sn.bls_pubkey,
                 new_sn.sn_pubkey);
+        return {};
+    }
+    return confirm_registration(eth_reg_v2_details(confirm.hf_version, new_sn), confirm);
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
+        const eth::event::NewServiceNodeV3& new_sn, const confirm_metadata& confirm) {
+    ZoneScoped;
+    if (!bls381_active) {
+        log::warning(
+                logcat,
+                "BLS12-381 service node registration from ethereum for {} ignored: the switch of "
+                "the rewards contract to BLS12-381 keys has not been confirmed",
+                new_sn.sn_pubkey);
+        return {};
+    }
+    if (std::any_of(service_nodes_infos.begin(), service_nodes_infos.end(), [&](const auto& p) {
+            return p.second->bls381_public_key == new_sn.bls381_pubkey;
+        })) {
+        log::warning(
+                logcat,
+                "Duplicate BLS12-381 pubkey ({}) in confirmed service node registration for {}; "
+                "registration ignored",
+                new_sn.bls381_pubkey,
+                new_sn.sn_pubkey);
+        return {};
+    }
+    return confirm_registration(eth_reg_v3_details(confirm.hf_version, new_sn), confirm);
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::confirm_registration(
+        const registration_details& reg, const confirm_metadata& confirm) {
+    confirm_result result = {};
+    if (service_nodes_infos.count(reg.service_node_pubkey)) {
+        log::warning(
+                logcat,
+                "Duplicate service node registration from ethereum for {} ignored",
+                reg.service_node_pubkey);
         return result;
     }
 
     try {
         auto [key, service_node_info] = validate_ethereum_registration(
-                new_sn,
+                reg,
                 confirm.nettype,
                 confirm.hf_version,
                 confirm.confirmed_height,
@@ -2253,6 +2348,8 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                     "Confirmed service node registration from ethereum: {} on height: {}",
                     key,
                     confirm.confirmed_height);
+        if (confirm.my_keys && confirm.my_keys->pub == key)
+            log_own_bls381_key_mismatch(confirm.my_keys, service_node_info->bls381_public_key);
         insert_info(key, std::move(service_node_info));
         result.success = true;
         result.need_swarm_update = true;
@@ -2265,7 +2362,6 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::ServiceNodeExitRequest& remreq, const confirm_metadata& confirm) {
     ZoneScoped;
-    confirm_result result = {};
     crypto::public_key snode_pk = find_public_key(remreq.bls_pubkey);
     if (!snode_pk) {
         log::info(
@@ -2274,15 +2370,26 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                 remreq.bls_pubkey,
                 confirm.confirmed_height,
                 confirm.vote_index);
-        return result;
+        return {};
     }
+    return confirm_exit_request(snode_pk, confirm);
+}
 
+service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
+        const eth::event::ServiceNodeExitRequestV2& remreq, const confirm_metadata& confirm) {
+    ZoneScoped;
+    return confirm_exit_request(remreq.sn_pubkey, confirm);
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::confirm_exit_request(
+        const crypto::public_key& snode_pk, const confirm_metadata& confirm) {
+    confirm_result result = {};
     auto it = service_nodes_infos.find(snode_pk);
     if (it == service_nodes_infos.end()) {
         log::info(
                 logcat,
-                "Ignoring L2 exit request for recently removed BLS pubkey {} @ {}[{}]",
-                remreq.bls_pubkey,
+                "Ignoring L2 exit request for {} @ {}[{}]: it is not a registered service node",
+                snode_pk,
                 confirm.confirmed_height,
                 confirm.vote_index);
         return result;
@@ -2328,12 +2435,13 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::ServiceNodeExit& exit, const confirm_metadata& confirm) {
     ZoneScoped;
-    confirm_result result = {};
     // NOTE: Retrieve node from the staging area
-    auto node = std::find_if(
-            recently_removed_nodes.begin(),
-            recently_removed_nodes.end(),
-            [&exit](const auto& item) { return item.info.bls_public_key == exit.bls_pubkey; });
+    auto node = recently_removed_nodes.end();
+    if (exit.bls_pubkey)
+        node = std::find_if(
+                recently_removed_nodes.begin(),
+                recently_removed_nodes.end(),
+                [&exit](const auto& item) { return item.info.bls_public_key == exit.bls_pubkey; });
 
     if (node == recently_removed_nodes.end()) {
         log::warning(
@@ -2341,7 +2449,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                 "ETH exit event for BLS pubkey {}: Node has already been removed or did not exist, "
                 "skipping",
                 exit.bls_pubkey);
-        return result;
+        return {};
     } else if (oxen::log::get_level(logcat) <= oxen::log::Level::trace) {
         oxen::log::trace(
                 logcat,
@@ -2349,30 +2457,60 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                 serialization::dump_json(*node, 2),
                 serialization::dump_json(const_cast<eth::event::ServiceNodeExit&>(exit), 2));
     }
+    return confirm_exit(node, exit.returned_amount, confirm);
+}
 
-    // NOTE: Check that the amount to be refunded is well-formed
-    if (exit.returned_amount > node->info.staking_requirement) {
+service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
+        const eth::event::ServiceNodeExitV2& exit, const confirm_metadata& confirm) {
+    ZoneScoped;
+    auto node = std::find_if(
+            recently_removed_nodes.begin(),
+            recently_removed_nodes.end(),
+            [&exit](const auto& item) { return item.service_node_pubkey == exit.sn_pubkey; });
+
+    if (node == recently_removed_nodes.end()) {
         log::warning(
                 logcat,
-                "ETH exit event for BLS pubkey {}: SN {} is requesting to return more funds ({}) "
-                "than it staked ({}). Fixing up value",
-                exit.bls_pubkey,
+                "ETH exit event for {}: Node has already been removed or did not exist, skipping",
+                exit.sn_pubkey);
+        return {};
+    } else if (oxen::log::get_level(logcat) <= oxen::log::Level::trace) {
+        oxen::log::trace(
+                logcat,
+                "ETH exit event\nRecently Removed Entry\n{}\nExit\n{}",
+                serialization::dump_json(*node, 2),
+                serialization::dump_json(const_cast<eth::event::ServiceNodeExitV2&>(exit), 2));
+    }
+    return confirm_exit(node, exit.returned_amount, confirm);
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::confirm_exit(
+        std::vector<recently_removed_node>::iterator node,
+        uint64_t requested_return,
+        const confirm_metadata& confirm) {
+    confirm_result result = {};
+
+    // NOTE: Check that the amount to be refunded is well-formed
+    if (requested_return > node->info.staking_requirement) {
+        log::warning(
+                logcat,
+                "ETH exit event for SN {} is requesting to return more funds ({}) than it staked "
+                "({}). Fixing up value",
                 node->service_node_pubkey,
-                exit.returned_amount,
+                requested_return,
                 node->info.staking_requirement);
         // NOTE: Value is fixed up below in `returned_amount`
     }
 
-    uint64_t const returned_amount = std::min(node->info.staking_requirement, exit.returned_amount);
+    uint64_t const returned_amount = std::min(node->info.staking_requirement, requested_return);
     uint64_t const slash_amount = node->info.staking_requirement - returned_amount;
 
     // NOTE: Check if they're allowed to be slashed
     if (slash_amount > 0 && height < node->liquidation_height) {
         log::warning(
                 logcat,
-                "ETH exit event for BLS pubkey {}: SN {} has a slash amount ({}) for stake {} but "
-                "the node cannot be liquidated at height {} (liquidation height {}), skipping",
-                exit.bls_pubkey,
+                "ETH exit event for SN {} has a slash amount ({}) for stake {} but the node cannot "
+                "be liquidated at height {} (liquidation height {}), skipping",
                 node->service_node_pubkey,
                 slash_amount,
                 node->info.staking_requirement,
@@ -2418,22 +2556,19 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
     }
 
     if (result.exit_stakes.empty()) {
-        auto hf21_height = hard_fork_begins(sn_list->blockchain.nettype(), hf::hf21_eth);
+        auto hf21_height = hard_fork_begins(confirm.nettype, hf::hf21_eth);
         if (!hf21_height || node->info.registration_height >= *hf21_height) {
             log::warning(
                     logcat,
-                    "ETH exit event for BLS pubkey {}: SN {} has 0 contributors detected, null "
-                    "data "
-                    "encountered, skipping",
-                    node->info.bls_public_key,
+                    "ETH exit event for SN {} has 0 contributors detected, null data encountered, "
+                    "skipping",
                     node->service_node_pubkey);
             return result;
         } else {
             log::debug(
                     logcat,
-                    "ETH exit event for BLS pubkey {}: SN {} has 0 contributors detected, but it's "
-                    "an HF21 zombie so this is expected.",
-                    node->info.bls_public_key,
+                    "ETH exit event for SN {} has 0 contributors detected, but it's an HF21 "
+                    "zombie so this is expected.",
                     node->service_node_pubkey);
         }
     } else {
@@ -2441,13 +2576,12 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         if (slash_amount > result.exit_stakes[0].amount.to_coin()) {
             log::error(
                     logcat,
-                    "ETH exit of BLS pubkey {} rejected: SN {} returned amount {} is less than the "
-                    "operator contribution {}, skipping",
-                    node->info.bls_public_key,
+                    "ETH exit of SN {} rejected: returned amount {} is less than the operator "
+                    "contribution {}, skipping",
                     node->service_node_pubkey,
                     slash_amount,
                     result.exit_stakes[0].amount);
-            return result;
+            return {};
         }
 
         result.exit_stakes[0].liquidation = cryptonote::reward_money::from_coin(slash_amount);
@@ -2478,7 +2612,8 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
     }
 
     x25519_map.erase(snpk_to_xpk(node->service_node_pubkey));
-    bls_map.erase(exit.bls_pubkey);
+    if (node->info.bls_public_key)
+        bls_map.erase(node->info.bls_public_key);
 
     // NOTE: Remove the node from the staging area (successfully liquidated/exited)
     recently_removed_nodes.erase(node);
@@ -2493,9 +2628,21 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::StakingRequirementUpdated& req_change, const confirm_metadata& confirm) {
     ZoneScoped;
+    return confirm_staking_requirement(req_change.staking_requirement, confirm);
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
+        const eth::event::StakingRequirementUpdatedV2& req_change,
+        const confirm_metadata& confirm) {
+    ZoneScoped;
+    return confirm_staking_requirement(req_change.staking_requirement, confirm);
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::confirm_staking_requirement(
+        uint64_t requirement, const confirm_metadata& confirm) {
     confirm_result result = {};
     auto old_staking_requirement = get_staking_requirement(confirm.nettype);
-    staking_requirement = req_change.staking_requirement;
+    staking_requirement = requirement;
     auto new_staking_requirement = get_staking_requirement(confirm.nettype);
 
     if (old_staking_requirement != new_staking_requirement) {
@@ -2522,7 +2669,6 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::ServiceNodePurge& purge, const confirm_metadata& confirm) {
     ZoneScoped;
-    confirm_result result = {};
     auto pk = find_public_key(purge.bls_pubkey);
     if (!pk) {
         log::info(
@@ -2531,15 +2677,26 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                 purge.bls_pubkey,
                 confirm.confirmed_height,
                 confirm.vote_index);
-        return result;
+        return {};
     }
+    return confirm_purge(pk, purge.l2_height, confirm);
+}
 
+service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
+        const eth::event::ServiceNodePurgeV2& purge, const confirm_metadata& confirm) {
+    ZoneScoped;
+    return confirm_purge(purge.sn_pubkey, purge.l2_height, confirm);
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::confirm_purge(
+        const crypto::public_key& pk, uint64_t l2_height, const confirm_metadata& confirm) {
+    confirm_result result = {};
     auto it = service_nodes_infos.find(pk);
     if (it == service_nodes_infos.end()) {
         log::info(
                 logcat,
-                "Ignoring L2 SN purge for recently removed BLS pubkey {} @ {}[{}]",
-                purge.bls_pubkey,
+                "Ignoring L2 SN purge for {} @ {}[{}]: it is not a registered service node",
+                pk,
                 confirm.confirmed_height,
                 confirm.vote_index);
         return result;
@@ -2550,23 +2707,21 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         log::warning(
                 globallogcat,
                 fg(fmt::terminal_color::red) | fmt::emphasis::bold,
-                "Forced purge of service node (yours): {} (bls: {}): SN is missing from L2 reward "
-                "contract @ {}[{}], L2 height {}",
+                "Forced purge of service node (yours): {}: SN is missing from L2 reward contract @ "
+                "{}[{}], L2 height {}",
                 pk,
-                purge.bls_pubkey,
                 confirm.confirmed_height,
                 confirm.vote_index,
-                purge.l2_height);
+                l2_height);
     else
         log::info(
                 logcat,
-                "Forced purge of service node: {} (bls: {}): SN is missing from L2 reward contract "
-                "@ {}[{}], L2 height {}",
+                "Forced purge of service node: {}: SN is missing from L2 reward contract @ {}[{}], "
+                "L2 height {}",
                 pk,
-                purge.bls_pubkey,
                 confirm.confirmed_height,
                 confirm.vote_index,
-                purge.l2_height);
+                l2_height);
 
     for (size_t contrib_index = 0; contrib_index < it->second->contributors.size();
          contrib_index++) {
@@ -2584,6 +2739,83 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
     result.success = true;
     result.need_swarm_update = true;  // NOTE: Removing a SN affects swarms
     return result;
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
+        const eth::event::BLS381PubkeysLoaded& loaded, const confirm_metadata& confirm) {
+    ZoneScoped;
+    size_t recorded = 0;
+    for (const auto& [snpk, bls381_pubkey] : loaded.pubkeys) {
+        if (auto it = service_nodes_infos.find(snpk); it != service_nodes_infos.end()) {
+            duplicate_info(it->second).bls381_public_key = bls381_pubkey;
+            recorded++;
+            if (confirm.my_keys && confirm.my_keys->pub == snpk)
+                log_own_bls381_key_mismatch(confirm.my_keys, bls381_pubkey);
+        } else if (auto node = std::find_if(
+                           recently_removed_nodes.begin(),
+                           recently_removed_nodes.end(),
+                           [&snpk](const auto& n) { return n.service_node_pubkey == snpk; });
+                   node != recently_removed_nodes.end()) {
+            node->info.bls381_public_key = bls381_pubkey;
+            recorded++;
+        } else {
+            log::debug(
+                    logcat,
+                    "Ignoring the BLS12-381 pubkey loaded for {}: it is not a registered or "
+                    "recently removed service node",
+                    snpk);
+        }
+    }
+    log::info(
+            logcat,
+            "Recorded {} of {} BLS12-381 pubkeys loaded into the rewards contract @ {}[{}]",
+            recorded,
+            loaded.pubkeys.size(),
+            confirm.confirmed_height,
+            confirm.vote_index);
+
+    confirm_result result = {};
+    result.success = true;
+    return result;
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
+        const eth::event::BLS381Activated& activation, const confirm_metadata& confirm) {
+    ZoneScoped;
+    if (!all_registered_have_bls381_key())
+        throw std::runtime_error{
+                "Block {} is invalid: it confirms the switch of the rewards contract to BLS12-381 "
+                "keys (from L2 height {}) while a registered service node has no BLS12-381 "
+                "pubkey"_format(confirm.confirmed_height, activation.l2_height)};
+
+    confirm_result result = {};
+    result.success = true;
+    if (bls381_active) {
+        log::info(
+                logcat,
+                "Confirmed a repeated BLS12-381 activation (L2 height {}) @ {}[{}]; it was already "
+                "active",
+                activation.l2_height,
+                confirm.confirmed_height,
+                confirm.vote_index);
+        return result;
+    }
+
+    bls381_active = true;
+    log::info(
+            globallogcat,
+            fg(fmt::terminal_color::green) | fmt::emphasis::bold,
+            "The rewards contract's switch to BLS12-381 keys was confirmed @ height {}, with {} "
+            "nodes in the contract",
+            confirm.confirmed_height,
+            activation.total_nodes);
+    return result;
+}
+
+bool service_node_list::state_t::all_registered_have_bls381_key() const {
+    return std::all_of(service_nodes_infos.begin(), service_nodes_infos.end(), [](const auto& p) {
+        return static_cast<bool>(p.second->bls381_public_key);
+    });
 }
 
 bool service_node_list::state_t::process_contribution_tx(
@@ -3982,6 +4214,169 @@ static void apply_fixups(
     }
 }
 
+void service_node_list::state_t::process_l2_votes(
+        const cryptonote::block& block,
+        cryptonote::network_type nettype,
+        const service_node_keys* my_keys,
+        const std::function<mined_l2_tx(const crypto::hash& txhash, uint64_t mined_height)>&
+                find_mined_tx,
+        block_add_result& result,
+        bool& need_swarm_update) {
+    const auto hf_version = block.major_version;
+    if (block.l2_votes.size() != unconfirmed_l2_txes.size())
+        throw std::runtime_error{"Block L2 votes {} != pending L2 state change count {}"_format(
+                block.l2_votes.size(), unconfirmed_l2_txes.size())};
+
+    // The pending events that this block's votes finalize, in the order of unconfirmed_l2_txes.
+    struct finalized_event {
+        std::map<crypto::hash, unconfirmed_l2_tx>::iterator unconf_it;
+        uint32_t vote_index;
+        bool accepted;
+        cryptonote::transaction tx;
+        eth::event::StateChangeVariant event;
+        uint16_t tx_index;
+    };
+    std::vector<finalized_event> finalized;
+
+    const uint32_t vote_weight =
+            unconfirmed_l2_tx::FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);
+    auto unconf_it = unconfirmed_l2_txes.begin();
+    for (uint32_t i = 0; i < block.l2_votes.size(); i++, ++unconf_it) {
+        bool vote = block.l2_votes[i];
+        auto& txhash = unconf_it->first;
+        auto& unconf = unconf_it->second;
+        (vote ? unconf.confirmations : unconf.denials) += vote_weight;
+        std::optional<bool> done = unconf.confirmed(height);
+        if (!done)
+            continue;
+
+        log::debug(
+                logcat,
+                "State change tx {} finalized; received {}/{} confirm/deny votes in {} blocks",
+                txhash,
+                unconf.confirmations,
+                unconf.denials,
+                height - unconf.height_added);
+
+        auto mined = find_mined_tx(txhash, unconf.height_added);
+        std::string fail;
+        auto event = eth::extract_event(mined.tx, &fail);
+        if (std::holds_alternative<std::monostate>(event))
+            throw std::runtime_error{
+                    "Internal error: did not find state change tx data in blockchain database: {}"_format(
+                            fail)};
+
+        finalized.push_back(finalized_event{
+                .unconf_it = unconf_it,
+                .vote_index = i,
+                .accepted = *done,
+                .tx = std::move(mined.tx),
+                .event = std::move(event),
+                .tx_index = static_cast<uint16_t>(mined.tx_index)});
+    }
+
+    // A BLS12-381 activation is applied before the other events that this block finalizes.  A
+    // validator only votes for an activation when every registered node already has a BLS12-381
+    // key, so a node without one can only appear in the very block whose votes confirm the
+    // activation, from a BN254 registration confirmed in the same block; applied after the
+    // activation, such a registration is ignored, rather than making the block invalid.  The other
+    // events keep their order.
+    std::stable_partition(finalized.begin(), finalized.end(), [](const finalized_event& f) {
+        return std::holds_alternative<eth::event::BLS381Activated>(f.event);
+    });
+
+    for (auto& [it, vote_index, accepted, tx, event, tx_index] : finalized) {
+        const auto& txhash = it->first;
+        const auto& unconf = it->second;
+
+        // NOTE: Handle event
+        confirm_result conf_result = {};
+        if (accepted) {
+            conf_result = std::visit(
+                    [&](const auto& e) -> confirm_result {
+                        confirm_metadata confirm = {
+                                .nettype = nettype,
+                                .hf_version = hf_version,
+                                .height = unconf.height_added,
+                                .confirmed_height = height,
+                                .vote_index = vote_index,
+                                .tx_index = tx_index,
+                                .my_keys = my_keys,
+                        };
+                        return process_confirmed_event(e, confirm);
+                    },
+                    event);
+        }
+
+        // NOTE: Log confirmation result
+        log::Level log_level = accepted ? log::Level::info : log::Level::warn;
+        EmitTextDescription emit_desc = sn_list && oxen::log::get_level(logcat) <= log_level
+                                              ? EmitTextDescription::Yes
+                                              : EmitTextDescription::No;
+        if (emit_desc == EmitTextDescription::Yes) {
+            std::string desc = std::get<1>(eth_tx_info(hf_version, *sn_list, tx, emit_desc));
+            log::log(
+                    logcat,
+                    log_level,
+                    "Blk {}/{} state change tx {} {}: {}",
+                    unconf.height_added,
+                    tx_index,
+                    txhash,
+                    accepted ? "confirmed by votes"
+                             : "denied by {}"_format(unconf.is_denied() ? "votes" : "expiry"),
+                    desc);
+        }
+
+        // NOTE: Collect stakes metadata
+        // TODO: We only care about successfully confirmed events. This means that we will not
+        // correctly count ETH-related transactions that were mined in to the chain but failed
+        // validation/confirmations.
+        //
+        // This currently leaves a hole in terms of "losing" visiblity of locked/unlocked SESH
+        // through the collected stake metadata here.
+        if (conf_result.success) {
+            std::visit(
+                    [&]<typename Event>(const Event& e) {
+                        if constexpr (
+                                std::is_same_v<Event, eth::event::NewServiceNodeV2> ||
+                                std::is_same_v<Event, eth::event::NewServiceNodeV3>) {
+                            for (size_t it_index = 0; it_index < e.contributors.size();
+                                 it_index++) {
+                                const eth::event::Contributor& c = e.contributors[it_index];
+                                result.locked_stakes.push_back(eth_stake{
+                                        .sn = crypto::ed25519_public_key{e.sn_pubkey},
+                                        .addr = c.address,
+                                        .amount = cryptonote::reward_money::from_coin(c.amount),
+                                        .liquidation = cryptonote::reward_money{},
+                                        .block_height = static_cast<uint32_t>(unconf.height_added),
+                                        .tx_index = static_cast<uint32_t>(tx_index),
+                                        .contributor_index = static_cast<uint32_t>(it_index),
+                                });
+                            }
+                        } else if constexpr (
+                                std::is_same_v<Event, eth::event::ServiceNodePurge> ||
+                                std::is_same_v<Event, eth::event::ServiceNodePurgeV2>) {
+                            result.purged_stakes.insert(
+                                    result.purged_stakes.end(),
+                                    conf_result.exit_stakes.begin(),
+                                    conf_result.exit_stakes.end());
+                        } else if constexpr (
+                                std::is_same_v<Event, eth::event::ServiceNodeExit> ||
+                                std::is_same_v<Event, eth::event::ServiceNodeExitV2>) {
+                            for (const auto& stake : conf_result.exit_stakes)
+                                result.exited_stakes.push_back({stake, conf_result.payout_height});
+                        }
+                    },
+                    event);
+        }
+
+        need_swarm_update += conf_result.need_swarm_update;
+    }
+
+    for (auto& f : finalized)
+        unconfirmed_l2_txes.erase(f.unconf_it);
+}
+
 block_add_result service_node_list::state_t::update_from_block(
         cryptonote::BlockchainDB const& db,
         cryptonote::RewardsDB* rewards_db_ptr,
@@ -4307,139 +4702,25 @@ block_add_result service_node_list::state_t::update_from_block(
         // Basic block validation (long before this) is responsible for ensuring this:
         assert(block.tx_eth_count <= block.tx_hashes.size());
 
-        if (block.l2_votes.size() != unconfirmed_l2_txes.size())
-            throw std::runtime_error{"Block L2 votes {} != pending L2 state change count {}"_format(
-                    block.l2_votes.size(), unconfirmed_l2_txes.size())};
-
-        const uint32_t vote_weight =
-                unconfirmed_l2_tx::FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);
-        auto unconf_it = unconfirmed_l2_txes.begin();
-        for (uint32_t i = 0; i < block.l2_votes.size(); i++) {
-            bool vote = block.l2_votes[i];
-            auto& txhash = unconf_it->first;
-            auto& unconf = unconf_it->second;
-            (vote ? unconf.confirmations : unconf.denials) += vote_weight;
-            std::optional<bool> done = unconf.confirmed(height);
-            if (!done) {
-                ++unconf_it;
-                continue;
-            }
-
-            log::debug(
-                    logcat,
-                    "State change tx {} finalized; received {}/{} confirm/deny votes in {} "
-                    "blocks",
-                    txhash,
-                    unconf.confirmations,
-                    unconf.denials,
-                    height - unconf.height_added);
-
-            const cryptonote::transaction& tx = sn_list->blockchain.db().get_tx(txhash);
-            std::string fail;
-            auto event = eth::extract_event(tx, &fail);
-            if (std::holds_alternative<std::monostate>(event))
-                throw std::runtime_error{
-                        "Internal error: did not find state change tx data in blockchain database: {}"_format(
-                                fail)};
-
-            // NOTE: Grab TX index of the L2 transaction it was originally mined in
-            uint16_t tx_index = 0;
-            cryptonote::block block = db.get_block_from_height(unconf.height_added, nullptr);
-            bool found = false;
-            for (size_t index = 0; index < block.tx_hashes.size(); index++) {
-                if (block.tx_hashes[index] == txhash) {
-                    tx_index = index;
-                    found = true;
-                    break;
-                }
-            }
-
-            if (!found) {
-                throw std::runtime_error(
-                        "TX {} was confirmed from block {} but the TX hash does not exist "
-                        "in the DB, block {} cannot be added due to missing data"_format(
-                                txhash, unconf.height_added, height));
-            }
-
-            // NOTE: Handle event
-            confirm_result conf_result = {};
-            if (*done) {
-                conf_result = std::visit(
-                        [&](const auto& e) -> confirm_result {
-                            confirm_metadata confirm = {
-                                    .nettype = nettype,
-                                    .hf_version = hf_version,
-                                    .height = unconf.height_added,
-                                    .confirmed_height = height,
-                                    .vote_index = i,
-                                    .tx_index = tx_index,
-                                    .my_keys = my_keys,
-                            };
-                            return process_confirmed_event(e, confirm);
-                        },
-                        event);
-            }
-
-            // NOTE: Log confirmation result
-            log::Level log_level = *done ? log::Level::info : log::Level::warn;
-            EmitTextDescription emit_desc = oxen::log::get_level(logcat) <= log_level
-                                                  ? EmitTextDescription::Yes
-                                                  : EmitTextDescription::No;
-            if (emit_desc == EmitTextDescription::Yes) {
-                std::string desc = std::get<1>(eth_tx_info(hf_version, *sn_list, tx, emit_desc));
-                log::log(
-                        logcat,
-                        log_level,
-                        "Blk {}/{} state change tx {} {}: {}",
-                        block.get_height(),
-                        tx_index,
-                        txhash,
-                        *done ? "confirmed by votes"
-                              : "denied by {}"_format(unconf.is_denied() ? "votes" : "expiry"),
-                        desc);
-            }
-
-            // NOTE: Collect stakes metadata
-            // TODO: We only care about successfully confirmed events. This means that we will not
-            // correctly count ETH-related transactions that were mined in to the chain but failed
-            // validation/confirmations.
-            //
-            // This currently leaves a hole in terms of "losing" visiblity of locked/unlocked SESH
-            // through the collected stake metadata here.
-            if (conf_result.success) {
-                if (auto* ptr = std::get_if<eth::event::NewServiceNodeV2>(&event)) {
-                    for (size_t it_index = 0; it_index < ptr->contributors.size(); it_index++) {
-                        const eth::event::ContributorV2& it = ptr->contributors[it_index];
-                        eth_stake stake = {
-                                .sn = crypto::ed25519_public_key{ptr->sn_pubkey},
-                                .addr = it.address,
-                                .amount = cryptonote::reward_money::from_coin(it.amount),
-                                .liquidation = cryptonote::reward_money{},
-                                .block_height = static_cast<uint32_t>(block.get_height()),
-                                .tx_index = static_cast<uint32_t>(tx_index),
-                                .contributor_index = static_cast<uint32_t>(it_index),
-                        };
-
-                        result.locked_stakes.push_back(stake);
-                    }
-                }
-
-                if (std::holds_alternative<eth::event::ServiceNodePurge>(event)) {
-                    result.purged_stakes.insert(
-                            result.purged_stakes.end(),
-                            conf_result.exit_stakes.begin(),
-                            conf_result.exit_stakes.end());
-                }
-
-                if (std::holds_alternative<eth::event::ServiceNodeExit>(event))
-                    for (const auto& stake : conf_result.exit_stakes)
-                        result.exited_stakes.push_back({stake, conf_result.payout_height});
-            }
-
-            // NOTE: Post-amble, advance iterator
-            need_swarm_update += conf_result.need_swarm_update;
-            unconf_it = unconfirmed_l2_txes.erase(unconf_it);
-        }
+        process_l2_votes(
+                block,
+                nettype,
+                my_keys,
+                [&](const crypto::hash& txhash, uint64_t mined_height) {
+                    mined_l2_tx mined{sn_list->blockchain.db().get_tx(txhash), 0};
+                    cryptonote::block mined_block = db.get_block_from_height(mined_height, nullptr);
+                    for (size_t index = 0; index < mined_block.tx_hashes.size(); index++)
+                        if (mined_block.tx_hashes[index] == txhash) {
+                            mined.tx_index = index;
+                            return mined;
+                        }
+                    throw std::runtime_error(
+                            "TX {} was confirmed from block {} but the TX hash does not exist "
+                            "in the DB, block {} cannot be added due to missing data"_format(
+                                    txhash, mined_height, height));
+                },
+                result,
+                need_swarm_update);
     }
 
     //
@@ -4490,6 +4771,13 @@ block_add_result service_node_list::state_t::update_from_block(
             case txtype::ethereum_service_node_exit_request:
             case txtype::ethereum_staking_requirement_updated:
             case txtype::ethereum_purge_missing_service_node:
+            case txtype::ethereum_new_service_node_v3:
+            case txtype::ethereum_service_node_exit_request_v2:
+            case txtype::ethereum_service_node_exit_v2:
+            case txtype::ethereum_staking_requirement_updated_v2:
+            case txtype::ethereum_purge_missing_service_node_v2:
+            case txtype::ethereum_bls381_pubkeys_loaded:
+            case txtype::ethereum_bls381_activated:
                 log::debug(logcat, "Processing new (unconfirmed) eth tx");
                 process_new_ethereum_tx(block, tx, my_keys);
                 break;
@@ -5670,6 +5958,7 @@ static std::string serialize_db_blob(
 enum state_version {
     state_version_v0,
     state_version_v1_track_stakes,
+    state_version_v2_bls381_active,
 };
 
 // Serialise the service node state into the archive `ar`. If a serializer is passed in the function
@@ -5678,7 +5967,7 @@ enum state_version {
 template <typename Archive>
 static std::string serialize_snl_directly(Archive& ar, service_node_list::state_t& state) {
     ZoneScoped;
-    uint32_t version = state_version_v1_track_stakes;
+    uint32_t version = state_version_v2_bls381_active;
     field_varint(ar, "version", version);
     field_varint(ar, "height", state.height);
     // NOTE: Serialization code struggles with the SN info stored behind a const
@@ -5692,6 +5981,8 @@ static std::string serialize_snl_directly(Archive& ar, service_node_list::state_
     field(ar, "block_leader", state.block_leader);
     field_varint(ar, "staking_requirement", state.staking_requirement);
     field(ar, "recently_removed_nodes", state.recently_removed_nodes);
+    if (version >= state_version_v2_bls381_active)
+        field(ar, "bls381_active", state.bls381_active);
 
     // NOTE: A deserialized state doesn't get its x25519/BLS lookup maps: only the current state
     // needs them, so they are only built for a state that becomes the current one.
@@ -5702,6 +5993,16 @@ static std::string serialize_snl_directly(Archive& ar, service_node_list::state_
     if constexpr (!Archive::is_deserializer)
         result = ar.str();
     return result;
+}
+
+std::string serialize_state(service_node_list::state_t& state) {
+    serialization::binary_string_archiver ar;
+    return serialize_snl_directly(ar, state);
+}
+
+void deserialize_state(std::string_view data, service_node_list::state_t& state) {
+    serialization::binary_string_unarchiver ar{data};
+    serialize_snl_directly(ar, state);
 }
 
 namespace {
@@ -6059,6 +6360,7 @@ uptime_proof::Proof service_node_list::generate_uptime_proof(
     const auto& keys = *m_service_node_keys;
     return uptime_proof::Proof{
             hardfork,
+            bls381_active(),
             blockchain.nettype(),
             public_ip,
             storage_https_port,
@@ -6150,6 +6452,28 @@ bool service_node_list::state_t::should_keep_info(
     return false;
 }
 
+std::optional<std::string> proof_key_mismatch(
+        const uptime_proof::Proof& proof,
+        const service_node_info& info,
+        hf hf_version,
+        bool bls381_active) {
+    // Through HF22 we were not actually enforcing that the BLS pubkey in the proof matched the SN's
+    // pubkey, and so a node using a different bls pubkey would still have its proofs accepted, but
+    // would send invalid BLS signatures for the contract.  Starting at HF23 such proofs are
+    // rejected, until proofs stop carrying the BN254 key.
+    if (!bls381_active && hf_version > hf::hf22_eth_fixup &&
+        proof.pubkey_bls != info.bls_public_key)
+        return "BLS pubkey does not match registration pubkey";
+
+    // A node whose BLS12-381 key is in the rewards contract must sign with that key, or its
+    // signatures would not count in the contract.  Before the key is recorded, any key is accepted.
+    if (info.bls381_public_key && proof.pubkey_bls381 != info.bls381_public_key)
+        return "BLS12-381 pubkey {} does not match the recorded pubkey {}"_format(
+                proof.pubkey_bls381, info.bls381_public_key);
+
+    return std::nullopt;
+}
+
 bool service_node_list::handle_uptime_proof(
         std::unique_ptr<uptime_proof::Proof> proof,
         bool& my_uptime_proof_confirmation,
@@ -6158,6 +6482,9 @@ bool service_node_list::handle_uptime_proof(
             blockchain.nettype(), blockchain.get_current_blockchain_height() - 1);
     auto& netconf = get_config(blockchain.nettype());
     auto now = std::chrono::system_clock::now();
+    // Once the rewards contract has switched to BLS12-381 keys, proofs no longer carry the BN254
+    // key and its proof of possession (see uptime_proof::Proof), so neither is checked.
+    const bool bls381 = bls381_active();
 
     if (!proof->pubkey_ed25519) {
         log::debug(logcat, "Rejecting uptime proof: ed25519 pubkey missing from proof");
@@ -6225,29 +6552,11 @@ bool service_node_list::handle_uptime_proof(
         return false;
     }
 
-    //
-    // Validate proof signature
-    //
-    assert(proof->proof_hash);  // This gets set during parsing of an incoming proof
-    const auto& hash = proof->proof_hash;
-
-    // Ed25519 signature verification
-    if (0 != crypto_sign_verify_detached(
-                     proof->sig_ed25519.data(),
-                     hash.data(),
-                     hash.size(),
-                     proof->pubkey_ed25519.data())) {
-        log::debug(
-                logcat,
-                "Rejecting uptime proof from {}: ed25519 signature validation failed",
-                proof->pubkey_ed25519);
-        return false;
-    }
-
     // BLS pubkey and verification: these only get sent during the HF20 transition; for HF21+ the
     // data will be stored in the SN registration data itself. BLS verification is reenabled from
     // HF22 onwards to detect nodes with mismatching BLS keys from their initial registration.
-    if (vers.first == feature::ETH_TRANSITION || vers.first >= cryptonote::hf::hf22_eth_fixup) {
+    if (!bls381 &&
+        (vers.first == feature::ETH_TRANSITION || vers.first >= cryptonote::hf::hf22_eth_fixup)) {
         // BLS pubkey and signature verification
         if (!proof->pubkey_bls || !proof->pop_bls) {
             log::debug(
@@ -6337,18 +6646,9 @@ bool service_node_list::handle_uptime_proof(
         }
     }
 
-    if (vers.first > cryptonote::hf::hf22_eth_fixup) {
-        // Through HF22 we were not actually enforcing that the BLS pubkey in the proof matched the
-        // SN's pubkey, and so a node using a different bls pubkey would still have its proofs
-        // accepted, but would send invalid BLS signatures for the contract.  Starting at HF23 such
-        // proofs are rejected.
-        if (proof->pubkey_bls != it->second->bls_public_key) {
-            log::debug(
-                    logcat,
-                    "Rejecting uptime proof from {}: BLS pubkey does not match registration pubkey",
-                    proof->pubkey_ed25519);
-            return false;
-        }
+    if (auto mismatch = proof_key_mismatch(*proof, *it->second, vers.first, bls381)) {
+        log::debug(logcat, "Rejecting uptime proof from {}: {}", proof->pubkey_ed25519, *mismatch);
+        return false;
     }
 
     if (m_service_node_keys && proof->pubkey_ed25519 == m_service_node_keys->pub_ed25519) {
@@ -6414,6 +6714,8 @@ crypto::public_key service_node_list::find_public_key(
 
 crypto::public_key service_node_list::state_t::find_public_key(
         const eth::bls_public_key& bls_pubkey) const {
+    if (!bls_pubkey)
+        return crypto::null<crypto::public_key>;
     if (auto it = bls_map.find(bls_pubkey); it != bls_map.end())
         return it->second;
     return crypto::null<crypto::public_key>;
@@ -6537,7 +6839,7 @@ std::vector<bool> service_node_list::l2_pending_state_votes() const {
                     else
                         return l2_tracker.get_vote_for(evt);
                 },
-                get_event_from_tx(blockchain.db().get_tx(txid))));
+                eth::extract_event(blockchain.db().get_tx(txid))));
     }
     return votes;
 }
@@ -6704,6 +7006,10 @@ service_node_list::state_t::state_t(service_node_list& snl, state_serialized&& s
             // Nothing to do here
             info.version = version_t::v8_ethereum_address;
         }
+        if (info.version < version_t::v9_bls381_pubkey) {
+            // Nothing to do here: the BLS12-381 key stays null until it is loaded.
+            info.version = version_t::v9_bls381_pubkey;
+        }
         // Make sure we handled any future state version upgrades:
         assert(info.version == tools::enum_top<decltype(info.version)>);
         service_nodes_infos.emplace(std::move(pubkey_info.pubkey), std::move(pubkey_info.info));
@@ -6725,12 +7031,14 @@ void service_node_list::state_t::initialize_alt_pk_maps() {
     std::lock_guard lock{snpk_mut};
     for (const auto& [snpk, info] : service_nodes_infos) {
         x25519_map.emplace(snpk_to_xpk(snpk, true), snpk);
-        bls_map.emplace(info->bls_public_key, snpk);
+        if (info->bls_public_key)
+            bls_map.emplace(info->bls_public_key, snpk);
     }
 
     for (const auto& it : recently_removed_nodes) {
         x25519_map.emplace(snpk_to_xpk(it.service_node_pubkey, true), it.service_node_pubkey);
-        bls_map.emplace(it.info.bls_public_key, it.service_node_pubkey);
+        if (it.info.bls_public_key)
+            bls_map.emplace(it.info.bls_public_key, it.service_node_pubkey);
     }
 }
 
@@ -6742,7 +7050,8 @@ void service_node_list::state_t::insert_info(
     if (sn_list && cryptonote::is_hard_fork_at_least(
                            sn_list->blockchain.nettype(), feature::SN_PK_IS_ED25519, height)) {
         x25519_map[snpk_to_xpk(pubkey)] = pubkey;
-        bls_map[info->bls_public_key] = pubkey;
+        if (info->bls_public_key)
+            bls_map[info->bls_public_key] = pubkey;
     }
 }
 
@@ -6756,14 +7065,17 @@ service_nodes_infos_t::iterator service_node_list::state_t::erase_info(
 
     if (cryptonote::is_hard_fork_at_least(nettype, feature::ETH_BLS, height)) {
 
-        if (exit_type == recently_removed_node::type_t::purged || !it->second->bls_public_key) {
+        if (exit_type == recently_removed_node::type_t::purged ||
+            (!it->second->bls_public_key && !it->second->bls381_public_key)) {
             // If purging then the node gets hard deleted so we remove its map entries now.  If we
             // go into the two-step process, below, then it happens later, in step 2.
             //
-            // If the node has a null bls public key, it is to be purged regardless of 'removed
-            // node type' as we have no reason to keep it and no proper way to remove it later.
+            // If the node has neither a BN254 nor a BLS12-381 public key, it is to be purged
+            // regardless of 'removed node type' as we have no reason to keep it and no proper way
+            // to remove it later.
             x25519_map.erase(snpk_to_xpk(snpk));
-            bls_map.erase(it->second->bls_public_key);
+            if (it->second->bls_public_key)
+                bls_map.erase(it->second->bls_public_key);
         } else {
             // This is step 1 of removal: we move the SN details from the registered SN list to
             // recently removed nodes.  Step 2 happens later once the corresponding ServiceNodeExit

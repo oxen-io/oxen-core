@@ -50,3 +50,6 @@
 [submodule "external/libquic"]
 	path = external/libquic
 	url = https://github.com/session-foundation/libquic.git
+[submodule "external/blst"]
+	path = external/blst
+	url = https://github.com/supranational/blst.git

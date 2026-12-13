@@ -189,27 +189,4 @@ const std::unordered_map<crypto::ed25519_public_key, eth::bls_public_key> bls_ke
     print("Wrote cpp code to hf21_transition_data.cpp as well as printing")
     print("Wrote contract seed info to contract_seed_info.py as well as printing")
 
-def write_proofs_file():
-    proofs = json_rpc('get_all_uptime_proofs').json()
-    with open("bls_proofs.txt", "w") as f:
-        f.write("{} {} {} {} {} {} {}".format(
-                "proof",
-                "pubkey",
-                "sig",
-                "pubkey_ed25519",
-                "sig_ed25519",
-                "pubkey_bls",
-                "pop_bls"))
-        for proof in proofs['result']['proofs']:
-            f.write("\n{} {} {} {} {} {} {}".format(
-                    proof["proof"],
-                    proof["pubkey"],
-                    proof["sig"],
-                    proof["pubkey_ed25519"],
-                    proof["sig_ed25519"],
-                    proof["pubkey_bls"],
-                    proof["pop_bls"]))
-    print("Wrote bls proof of possession table to bls_proofs.txt")
-
 print_migration()
-write_proofs_file()

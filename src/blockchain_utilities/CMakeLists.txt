@@ -87,7 +87,7 @@ endif()
 
 if(BUILD_BLS_TOOL)
     oxen_add_executable(bls_tool "oxen-bls" bls_tool.cpp)
-    target_link_libraries(bls_tool PRIVATE bls_crypto)
+    target_link_libraries(bls_tool PRIVATE bls_crypto cryptonote_core)
 endif()
 
 oxen_add_executable(sn_key_tool "oxen-sn-keys" sn_key_tool.cpp)

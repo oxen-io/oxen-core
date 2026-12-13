@@ -275,6 +275,7 @@ class BlockchainSQLite : public BlockchainDB {
     std::unordered_map<crypto::public_key, service_nodes::proof_info> get_all_service_node_proofs()
             const override;
     bool remove_service_node_proof(const crypto::public_key& pubkey) override;
+    void drop_raw_uptime_proofs() override;
 
   private:
     void add_block(

@@ -9,6 +9,7 @@
 #include "l2_tracker/events.h"
 #include "serialization/crypto.h"
 #include "serialization/map.h"
+#include "serialization/optional.h"
 #include "serialization/serialization.h"
 #include "serialization/set.h"
 #include "serialization/string.h"
@@ -18,8 +19,12 @@ namespace eth {
 
 template <class Archive>
 void serialize_object(Archive& ar, L2State& l2) {
+    // Version 2 added the event types of the rewards contract's switch to BLS12-381.  A requester
+    // asks for the highest version that it supports and the proxy answers with the closest version
+    // that it supports, so each side rejects the other's state rather than misreading it when only
+    // one of them has been upgraded.
     field(ar, "#", l2.version);
-    if (Archive::is_deserializer && l2.version != 1)
+    if (Archive::is_deserializer && l2.version != L2State::MAX_VERSION)
         throw std::runtime_error{
                 "Don't know how to deserialize v{} L2 state data"_format(l2.version)};
 
@@ -36,17 +41,25 @@ void serialize_object(Archive& ar, L2State& l2) {
         if constexpr (Archive::is_serializer)
             ar.tag("recent_events");
         auto recent = ar.begin_object();
-        field(ar, "registrations", l2.recent_regs);
-        field(ar, "unlocks", l2.recent_unlocks);
-        field(ar, "exits", l2.recent_exits);
-        field(ar, "req_changes", l2.recent_req_changes);
+        field(ar, "registrations", l2.recent<event::NewServiceNodeV2>());
+        field(ar, "unlocks", l2.recent<event::ServiceNodeExitRequest>());
+        field(ar, "exits", l2.recent<event::ServiceNodeExit>());
+        field(ar, "req_changes", l2.recent<event::StakingRequirementUpdated>());
+        field(ar, "registrations_v3", l2.recent<event::NewServiceNodeV3>());
+        field(ar, "unlocks_v2", l2.recent<event::ServiceNodeExitRequestV2>());
+        field(ar, "exits_v2", l2.recent<event::ServiceNodeExitV2>());
+        field(ar, "req_changes_v2", l2.recent<event::StakingRequirementUpdatedV2>());
+        field(ar, "bls381_pubkeys_loaded", l2.recent<event::BLS381PubkeysLoaded>());
+        field(ar, "bls381_activations", l2.recent<event::BLS381Activated>());
     }
 }
 
 template <class Archive>
 void serialize_object(Archive& ar, L2PurgeState& l2p) {
+    // Version 2 added the Ed25519 pubkeys from the contract's allServiceNodeIDsV2; see L2State for
+    // how the version is negotiated.
     field(ar, "#", l2p.version);
-    if (Archive::is_deserializer && l2p.version != 1)
+    if (Archive::is_deserializer && l2p.version != L2PurgeState::MAX_VERSION)
         throw std::runtime_error{
                 "Don't know how to deserialize v{} L2 purge state data"_format(l2p.version)};
 
@@ -55,6 +68,7 @@ void serialize_object(Archive& ar, L2PurgeState& l2p) {
 
     field(ar, "latest_height", l2p.latest_height);
     field(ar, "contract_bls_pubkeys", l2p.in_contract);
+    field(ar, "contract_ed25519_pubkeys", l2p.in_contract_ed25519);
 }
 
 template <std::derived_from<event::L2StateChange> Event>
@@ -71,7 +85,7 @@ void RecentEvents<Event>::serialize_value(Archive& ar) {
 // available endpoints are:
 //
 //     l2_proxy.state -- takes one argument, the highest serialization version the requester
-//                       supports (currently "1").  Returns two part message ["OK", DATA] where DATA
+//                       supports (currently "2").  Returns two part message ["OK", DATA] where DATA
 //                       is the serialized binary archive of the L2Tracker's current L2State.  If a
 //                       failure occurs this will return ["ERROR", "reason"].  (All endpoints can
 //                       also return ["FORBIDDEN"]; see below).  The serialization version allows

@@ -9,6 +9,8 @@
 #include <forward_list>
 #include <ranges>
 #include <shared_mutex>
+#include <tuple>
+#include <type_traits>
 #include <unordered_set>
 
 #include "crypto/crypto.h"
@@ -27,9 +29,18 @@ struct public_key;
 
 namespace eth {
 
+namespace detail {
+    // True if `Recent` is RecentEvents<Event>.  (Spelling that out with std::is_same_v would name
+    // RecentEvents<Event>, which is ill-formed for a type that is not an event.)
+    template <typename Recent, typename Event>
+    constexpr bool holds_events_of = false;
+    template <typename Event>
+    constexpr bool holds_events_of<RecentEvents<Event>, Event> = true;
+}  // namespace detail
+
 struct L2State {
-    static constexpr uint8_t MIN_VERSION = 1;
-    static constexpr uint8_t MAX_VERSION = 1;
+    static constexpr uint8_t MIN_VERSION = 2;
+    static constexpr uint8_t MAX_VERSION = 2;
     uint8_t version = MAX_VERSION;
     uint64_t chain_id;
     std::string rewards_contract;
@@ -37,23 +48,68 @@ struct L2State {
     uint64_t latest_height = 0;
     uint64_t synced_height = 0;
 
-    // l2_height => recent events at that height
-    RecentEvents<event::NewServiceNodeV2> recent_regs;
-    RecentEvents<event::ServiceNodeExitRequest> recent_unlocks;
-    RecentEvents<event::ServiceNodeExit> recent_exits;
-    RecentEvents<event::StakingRequirementUpdated> recent_req_changes;
+    // The recent events of each type that the L2 logs give rise to, keyed by the event with the L2
+    // height at which it occurred.
+    using recent_events_t = std::tuple<
+            RecentEvents<event::NewServiceNodeV2>,
+            RecentEvents<event::ServiceNodeExitRequest>,
+            RecentEvents<event::ServiceNodeExit>,
+            RecentEvents<event::StakingRequirementUpdated>,
+            RecentEvents<event::NewServiceNodeV3>,
+            RecentEvents<event::ServiceNodeExitRequestV2>,
+            RecentEvents<event::ServiceNodeExitV2>,
+            RecentEvents<event::StakingRequirementUpdatedV2>,
+            RecentEvents<event::BLS381PubkeysLoaded>,
+            RecentEvents<event::BLS381Activated>>;
+    recent_events_t recent_events;
+
+    // True for the event types that come from L2 logs and so are held in `recent_events`.
+    template <typename Event>
+    static constexpr bool from_logs = []<typename... T>(std::type_identity<std::tuple<T...>>) {
+        return (detail::holds_events_of<T, Event> || ...);
+    }(std::type_identity<recent_events_t>{});
+
+    template <typename Event>
+        requires from_logs<Event>
+    RecentEvents<Event>& recent() {
+        return std::get<RecentEvents<Event>>(recent_events);
+    }
+    template <typename Event>
+        requires from_logs<Event>
+    const RecentEvents<Event>& recent() const {
+        return std::get<RecentEvents<Event>>(recent_events);
+    }
 
     std::map<uint64_t, uint64_t> reward_rate;
 };
 
+// The nodes in the rewards contract as of an L2 height, which a node is purged for being missing
+// from.
 struct L2PurgeState {
-    static constexpr uint8_t MIN_VERSION = 1;
-    static constexpr uint8_t MAX_VERSION = 1;
+    static constexpr uint8_t MIN_VERSION = 2;
+    static constexpr uint8_t MAX_VERSION = 2;
     uint8_t version = MAX_VERSION;
     uint64_t chain_id;
     std::string rewards_contract;
     uint64_t latest_height = 0;
+
+    // The BN254 keys of the nodes in the contract, from `allServiceNodeIDs()`.  Empty once the
+    // contract has switched to BLS12-381 keys, when that call reverts.  Besides the purge checks of
+    // a contract without `allServiceNodeIDsV2()`, this is what the BN254 signing of exits and
+    // liquidations uses.
     std::unordered_set<eth::bls_public_key> in_contract;
+
+    // The Ed25519 pubkeys of the nodes in the contract, from `allServiceNodeIDsV2()`, or nullopt if
+    // the contract does not have that call (one that has not been upgraded for BLS12-381 keys).
+    // Purge checks use this when it is present, because it works whether or not the contract has
+    // switched to BLS12-381 keys.
+    std::optional<std::unordered_set<crypto::public_key>> in_contract_ed25519;
+
+    // Returns true if this holds a list of the contract's nodes for the purge checks: an empty list
+    // means that the last update failed, not that the contract is empty.
+    bool has_node_list() const {
+        return in_contract_ed25519 ? !in_contract_ed25519->empty() : !in_contract.empty();
+    }
 };
 
 class L2Proxy;
@@ -135,6 +191,9 @@ class L2Tracker {
     //    check we performed then we fetch the full set of current nodes from the contract; any
     //    nodes present in the oxend service node list that are neither present in the contract nor
     //    present in the list of recent removal/liquidation events becauses a node to be purged.
+    //    We fetch the list with `allServiceNodeIDsV2()`, and then with `allServiceNodeIDs()`: a
+    //    contract that has not been upgraded for BLS12-381 keys does not have the first (and so the
+    //    call reverts), and one that has switched to BLS12-381 keys reverts the second.
     //    This follows the same confirmation voting process as events from step 4 for removing the
     //    node from the network.  If this request fails because the height is quite old then we
     //    retry the request for the current height (but don't load Purge txes if using that
@@ -146,6 +205,16 @@ class L2Tracker {
     void update_rewards(std::optional<std::forward_list<uint64_t>> more = std::nullopt);
     void update_logs();
     void update_purge_list(bool curr_height_fallback = false);
+    void update_purge_list_bn254(
+            uint64_t purge_height,
+            bool curr_height_fallback,
+            std::optional<std::unordered_set<crypto::public_key>> in_contract_ed25519);
+    void finish_purge_list_update(
+            uint64_t purge_height,
+            bool curr_height_fallback,
+            std::optional<std::pair<
+                    std::unordered_set<eth::bls_public_key>,
+                    std::optional<std::unordered_set<crypto::public_key>>>> lists);
     void update_done(bool complete = true);
 
     void generate_purge_transactions();
@@ -221,7 +290,7 @@ class L2Tracker {
 
     // Returns true if this L2Tracker is in oxend-proxied mode, in which case L2 state from events
     // is dictated by the configured proxy, and active requests (get_all_service_node_ids() and
-    // get_non_signers()) are not available.
+    // get_all_service_node_ids_v2()) are not available.
     bool proxied() const { return !provider; }
 
     // Numbers of states we track behind the current L2 height before discarding them.  The default
@@ -302,27 +371,6 @@ class L2Tracker {
     // Returns the age of the last successful height response we got from an L2 RPC provider.
     std::optional<std::chrono::nanoseconds> latest_height_age() const;
 
-    // Performs an asynchronous request to the current L2 contract to retrieve the current list of
-    // BLS pubkeys, and returns a NonSigners struct containing the numeric contract
-    // IDs of any contract pubkeys that are not in the `[begin..end)` input range, and any rejected
-    // pubkeys that are not in the contract and should be remove before submission to the contract.
-    //
-    // This method returns immediately: when the data is returned from the contract the given
-    // callback is invoked with the result.
-    //
-    // Invokes with nullopt on failure.
-    void get_non_signers(
-            std::unordered_set<bls_public_key> bls_public_keys,
-            std::function<void(std::optional<NonSigners>)> callback);
-
-    // Versions of the above that take a pubkey range and construct the unordered_set on the fly
-    template <std::ranges::input_range R>
-        requires std::same_as<const std::ranges::range_reference_t<R>, const bls_public_key&>
-    void get_non_signers(R&& r, std::function<void(std::optional<NonSigners>)> callback) {
-        return get_non_signers(
-                std::unordered_set<bls_public_key>{r.begin(), r.end()}, std::move(callback));
-    }
-
     // Initiates an asynchronous request for all current L2 contract numeric IDs and pubkeys of
     // contract service nodes at the given height (current height if nullopt).  This method returns
     // immediately, with a followup call passing the result to given lambda (likely from a different
@@ -332,12 +380,24 @@ class L2Tracker {
             std::optional<uint64_t> height,
             std::function<void(std::optional<ServiceNodeIDs>)> callback);
 
+    // The same as the above, for the contract's `allServiceNodeIDsV2()` (which gives each node's
+    // Ed25519 pubkey and BLS12-381 key); the callback's `unsupported` is true if the contract does
+    // not have that call (see RewardsContract::all_service_node_ids_v2).
+    void get_all_service_node_ids_v2(
+            std::optional<uint64_t> height,
+            std::function<void(std::optional<ServiceNodeIDsV2> nodes, bool unsupported)> callback);
+
     // Returns true if the given pubkey is in the L2 contract, as of the last contract list update,
     // false if not in the list.  (This method does not make a new L2 provider request).  Returns
     // nullopt if the current cache is empty (i.e. indicating that we have not successfully synced
     // the pubkey purge list recently).  Note that this value is cached and typically somewhat
     // stale: it is only updated every netconf.L2_NODE_LIST_PURGE_BLOCKS L2 blocks.
     std::optional<bool> is_in_contract(const eth::bls_public_key& pubkey) const;
+
+    // The same as the above, for a node named by its (Ed25519) service node pubkey.  Returns
+    // nullopt also when the last contract list update could only get the BN254 list (from a
+    // contract without `allServiceNodeIDsV2()`).
+    std::optional<bool> is_in_contract(const crypto::public_key& sn_pubkey) const;
 
     // Returns all contract node BLS pubkeys, as of the last purge list update.  Note that if the
     // purge list has not been recently successfully updated, this set will be empty (and so an
@@ -346,11 +406,23 @@ class L2Tracker {
 
     // Returns true/false for whether we have recently observed the given event from the L2 tracker
     // logs.  This is used for pulse confirmation voting.
-    bool get_vote_for(const event::NewServiceNodeV2& reg) const;
-    bool get_vote_for(const event::ServiceNodeExit& exit) const;
-    bool get_vote_for(const event::ServiceNodeExitRequest& unlock) const;
-    bool get_vote_for(const event::StakingRequirementUpdated& req_change) const;
+    template <typename Event>
+        requires L2State::from_logs<Event> && (!std::same_as<Event, event::BLS381Activated>)
+    bool get_vote_for(const Event& e) const {
+        std::shared_lock lock{mutex};
+        return state.recent<Event>().contains(e);
+    }
+
+    // Purges are not L2 events, so these vote for a purge if the node is purgeable (see
+    // is_node_purgeable) at the time of the vote.
     bool get_vote_for(const event::ServiceNodePurge& purge) const;
+    bool get_vote_for(const event::ServiceNodePurgeV2& purge) const;
+
+    // Votes for an activation only if, as well as the event having been seen, every registered
+    // service node has a BLS12-381 key: an activation that leaves a node without a key would make
+    // the block that confirms it invalid.
+    bool get_vote_for(const event::BLS381Activated& activation) const;
+
     bool get_vote_for(const std::monostate&) const { return false; }
 
     // Returns a copy of the current full L2 tracking state (excluding in-contract nodes for
@@ -381,9 +453,11 @@ class L2Tracker {
     void prune_old_states();
 
     // Must hold shared lock (or stronger) on the l2 tracker *and* the blockchain while calling!
-    // This is the meat of get_vote_for ServiceNodePurge, but is also used internally when deciding
-    // whether to put things in the mempool.
-    bool is_node_purgeable(const bls_public_key& bls_pubkey) const;
+    // Returns true if the registered service node with the given pubkey is missing from the
+    // contract node list of the last purge list update, and is old enough that it should have been
+    // in it. This is the meat of the purge votes, but is also used internally when deciding whether
+    // to put things in the mempool.
+    bool is_node_purgeable(const crypto::public_key& sn_pubkey) const;
 
     std::mutex update_logs_mutex;
     std::condition_variable update_logs_cv;

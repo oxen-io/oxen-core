@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <optional>
 #include <string>
 
 #include "cryptonote_basic/cryptonote_format_utils.h"
@@ -22,6 +23,14 @@ bool extract_event(const cryptonote::transaction& tx, Event& evt, std::string* f
                 "{} didn't have ethereum {} data in the tx_extra"_format(tx, Event::description);
     return false;
 }
+
+// Returns true if every key that a BLS381PubkeysLoaded event loads is a valid BLS12-381 public key.
+// A transaction with an invalid one is invalid, so that a confirmed event can never give a node an
+// unusable key.
+bool validate_bls381_pubkeys(
+        const event::BLS381PubkeysLoaded& loaded,
+        const cryptonote::transaction& tx,
+        std::string* reason);
 
 template <std::derived_from<event::L2StateChange> Event>
 bool validate_event_tx(
@@ -45,12 +54,20 @@ bool validate_event_tx(
             *reason = "{} tx's L2 event is missing l2_height"_format(tx);
         return false;
     }
+    if constexpr (std::is_same_v<Event, event::BLS381PubkeysLoaded>)
+        return validate_bls381_pubkeys(evt, tx, reason);
     return true;
 }
 
+// Validates an L2 event transaction of type `txtype` under the rules of hard fork `hf_version` of
+// network `nettype`.  `block_height` is the height of the block that contains the transaction when
+// validating the transactions of a block, and nullopt when validating a transaction for the
+// mempool.  Returns false, setting `reason` if given, if the transaction is invalid.
 bool validate_event_tx(
         cryptonote::txtype txtype,
         cryptonote::hf hf_version,
+        cryptonote::network_type nettype,
+        std::optional<uint64_t> block_height,
         const cryptonote::transaction& tx,
         std::string* reason);
 

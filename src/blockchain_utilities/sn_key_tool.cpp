@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 
+#include "bls/bls381.h"
 #include "bls/bls_crypto.h"
 #include "common/fs.h"
 #include "common/guts.h"
@@ -101,15 +102,22 @@ crypto::ed25519_public_key pubkey_from_privkey(const std::array<unsigned char, N
 }
 
 std::string display_ed(
-        const crypto::ed25519_public_key& pubkey, const crypto::x25519_public_key& x_pubkey) {
+        const crypto::ed25519_secret_key& seckey,
+        const crypto::ed25519_public_key& pubkey,
+        const crypto::x25519_public_key& x_pubkey) {
+    auto bls381_pubkey = eth::bls381::get_pubkey(eth::bls381::derive_from_ed25519(seckey));
     return fmt::format(
             R"(
 Public key:      {0:x}
 X25519 pubkey:   {1:x}
+BLS381 pubkey:   {2:x}
+BLS381 uncomp.:  {3:x}
 Lokinet address: {0:a}.snode
 )",
             pubkey,
-            x_pubkey);
+            x_pubkey,
+            bls381_pubkey,
+            eth::bls381::uncompress(bls381_pubkey));
 }
 std::string display_legacy(const crypto::ed25519_public_key& pubkey) {
     return fmt::format(
@@ -188,7 +196,7 @@ int generate(key_type type, std::list<std::string_view> args) {
             if (0 != crypto_sign_ed25519_pk_to_curve25519(x_pubkey.data(), pubkey.data()))
                 return error(
                         14, "Internal error: unable to convert Ed25519 pubkey to X25519 pubkey");
-            pk_display = display_ed(pubkey, x_pubkey);
+            pk_display = display_ed(seckey, pubkey, x_pubkey);
         } else {
             pk_display = display_legacy(pubkey);
         }
@@ -350,18 +358,16 @@ Public key:  {}
 
         fmt::print(
                 R"(
-{0} (Ed25519 SN keypair)
+{} (Ed25519 SN keypair)
 ==========
-Secret key:      {1}
-Public key:      {2:x}
-X25519 pubkey:   {3:x}
-Lokinet address: {2:a}.snode
-
+Secret key:      {}{}
 )",
                 filename,
                 oxenc::to_hex(seckey.begin(), seckey.begin() + 32),
-                pubkey,
-                x_pubkey);
+                display_ed(
+                        tools::make_from_guts<crypto::ed25519_secret_key>(key_data),
+                        pubkey,
+                        x_pubkey));
         return 0;
     }
 
@@ -445,7 +451,7 @@ int restore(key_type type, std::list<std::string_view> args) {
                         14,
                         "Unable to convert Ed25519 pubkey to X25519 pubkey; is this a really valid "
                         "secret key?");
-            fmt::print("{}", display_ed(pubkey, x_pubkey));
+            fmt::print("{}", display_ed(skey, pubkey, x_pubkey));
             sk_data = "0x" + tools::hex_guts(skey) + "\n";
         } else {
             pubkey = pubkey_from_privkey(seed);

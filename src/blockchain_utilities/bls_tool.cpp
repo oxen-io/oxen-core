@@ -1,20 +1,26 @@
 #include <fmt/format.h>
+#include <oxenc/bt_serialize.h>
 #include <oxenc/hex.h>
 
-#include <fstream>
 #include <list>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
 
+#include "bls/bls381.h"
 #include "bls/bls_crypto.h"
 #include "common/file.h"
 #include "common/guts.h"
 #include "common/string_util.h"
 #include "crypto/eth.h"
+#include "cryptonote_config.h"
+#include "cryptonote_core/uptime_proof.h"
 #include "networks.h"
 
 std::string_view prog;
+
+// The exit status of --verify-bls-proofs-file when the file holds no proofs or any invalid one.
+constexpr int EXIT_INVALID_PROOFS = 5;
 
 int usage(std::string_view argument = "", std::string_view extra_info = "") {
     if (!argument.empty())
@@ -55,14 +61,116 @@ NETWORK must be mainnet, stagenet, devnet, etc.
 MSG is the message that was allegedly signed, either with auto-detected hex or plaintext (but can be
 prefixed with 0x or _ to force hex or plaintext interpretation).
 
-HF21 transition BLS proof-of-possession verification:
+uptime proof verification:
 
-    {0} --verify-bls-proofs-file /path/to/oxen-core/contrib/hf21_bls_proofs.txt
+    {0} --verify-bls-proofs-file NETWORK FILE
+
+FILE holds the output of the get_all_uptime_proofs RPC, as written by utils/dump_uptime_proofs.py:
+one proof per line, in four columns separated by spaces:
+
+    PUBKEY_ED25519 PUBKEY_BLS381 PROOF ED_SIG
+
+each in hex, with PUBKEY_BLS381 or ED_SIG given as - when the RPC omitted it.  Empty lines and lines
+starting with # are ignored.
+
+Each proof is verified as oxend verifies a proof it receives on NETWORK: by the rules from before
+hard fork {2} if the line has an ED_SIG, and by the rules from hard fork {2} on if it does not.  The
+proof must also carry a BLS12-381 pubkey, and the listed pubkeys must be the ones in the proof.
+
+For each valid proof this prints a line with four columns separated by spaces:
+
+    PUBKEY_ED25519 PUBKEY_BLS381 X Y
+
+where X and Y are the affine coordinates of the BLS12-381 pubkey's point, each as 48 bytes of
+big-endian hex.  Each invalid proof is reported on stderr with its line number and the reason.  The
+exit status is {1} if the file holds no proofs or any invalid proof.
 
 )",
-            prog);
+            prog,
+            EXIT_INVALID_PROOFS,
+            static_cast<int>(cryptonote::feature::PROOF_BLS381));
 
     return 1;
+}
+
+// Parses the hex of a fixed-size value from a column of a proofs file, throwing an error that
+// names the column if it isn't valid.
+template <typename T>
+T parse_column(std::string_view hex, std::string_view column) {
+    if (hex.size() != oxenc::to_hex_size(sizeof(T)) || !oxenc::is_hex(hex))
+        throw std::runtime_error{"invalid {}"_format(column)};
+    return tools::make_from_hex_guts<T>(hex, false);
+}
+
+// Verifies one line of a proofs file (see the usage text), returning the line to print for it, or
+// throwing an error that says why it is invalid.
+std::string verify_proof_line(cryptonote::network_type nettype, std::string_view line) {
+    constexpr std::string_view ABSENT = "-";
+
+    auto cols = tools::split_any(line, " \t\r", true);
+    if (cols.size() != 4)
+        throw std::runtime_error{"expected 4 columns, found {}"_format(cols.size())};
+
+    auto pubkey_ed25519 = parse_column<crypto::ed25519_public_key>(cols[0], "Ed25519 pubkey");
+    std::optional<eth::bls381_public_key> pubkey_bls381;
+    if (cols[1] != ABSENT)
+        pubkey_bls381 = parse_column<eth::bls381_public_key>(cols[1], "BLS12-381 pubkey");
+
+    cryptonote::NOTIFY_BTENCODED_UPTIME_PROOF::request req;
+    if (!oxenc::is_hex(cols[2]))
+        throw std::runtime_error{"invalid proof"};
+    req.proof = oxenc::from_hex(cols[2]);
+    if (cols[3] != ABSENT)
+        req.ed_sig = tools::view_guts(parse_column<crypto::ed25519_signature>(cols[3], "ed_sig"));
+
+    namespace feature = cryptonote::feature;
+    const auto hardfork =
+            req.ed_sig.empty() ? feature::PROOF_BLS381 : cryptonote::hf_prev(feature::PROOF_BLS381);
+    // A proof from after the rewards contract's switch to BLS12-381 keys has no BN254 key.
+    const bool bls381_active = !oxenc::bt_dict_consumer{req.proof}.skip_until("bk");
+    uptime_proof::Proof proof{hardfork, bls381_active, nettype, req};
+
+    if (!proof.pubkey_bls381)
+        throw std::runtime_error{"the proof carries no BLS12-381 pubkey"};
+    if (pubkey_ed25519 != proof.pubkey_ed25519)
+        throw std::runtime_error{
+                "the listed Ed25519 pubkey is not the proof's ({})"_format(proof.pubkey_ed25519)};
+    if (pubkey_bls381 != proof.pubkey_bls381)
+        throw std::runtime_error{
+                "the listed BLS12-381 pubkey is not the proof's ({})"_format(proof.pubkey_bls381)};
+
+    auto coords = eth::bls381::uncompress(proof.pubkey_bls381);
+    auto y_start = coords.begin() + eth::bls381::FIELD_ELEMENT_SIZE;
+    return "{} {} {} {}"_format(
+            proof.pubkey_ed25519,
+            proof.pubkey_bls381,
+            oxenc::to_hex(coords.begin(), y_start),
+            oxenc::to_hex(y_start, coords.end()));
+}
+
+int verify_proofs_file(cryptonote::network_type nettype, std::string_view filename) {
+    std::string contents;
+    if (!tools::slurp_file(filename, contents)) {
+        fmt::print(stderr, "Failed to read file {}\n", filename);
+        return 4;
+    }
+
+    int valid = 0, invalid = 0, line_number = 0;
+    for (auto line : tools::split(contents, "\n")) {
+        line_number++;
+        if (line.find_first_not_of(" \t\r") == std::string_view::npos || line.starts_with('#'))
+            continue;
+        try {
+            fmt::print("{}\n", verify_proof_line(nettype, line));
+            valid++;
+        } catch (const std::exception& e) {
+            fmt::print(stderr, "line {}: {}\n", line_number, e.what());
+            invalid++;
+        }
+    }
+
+    fmt::print(stderr, "{} valid and {} invalid proofs\n", valid, invalid);
+    return valid > 0 && invalid == 0 ? 0 : EXIT_INVALID_PROOFS;
 }
 
 int main(int argc, char* argv[]) {
@@ -80,11 +188,25 @@ int main(int argc, char* argv[]) {
     if (args.empty())
         return usage();
 
+    if (args.front() == "--verify-bls-proofs-file"sv) {
+        if (args.size() != 3)
+            return usage(
+                    args.front(),
+                    "--verify-bls-proofs-file must be followed by a network and a filename, and "
+                    "nothing else");
+        auto network = *std::next(args.begin());
+        auto nettype = cryptonote::network_type_from_string(network);
+        if (nettype == cryptonote::network_type::UNDEFINED)
+            return usage(network, "invalid network");
+        return verify_proofs_file(nettype, args.back());
+    }
+
     if (cryptonote::network_type nettype = cryptonote::network_type_from_string(args.front());
         nettype != cryptonote::network_type::UNDEFINED) {
+        auto network = args.front();
         args.pop_front();
         if (args.empty())
-            return usage(args.front(), "verification message must follow network type");
+            return usage(network, "verification message must follow network type");
         auto msg_in = args.front();
         args.pop_front();
         verify.emplace();
@@ -109,31 +231,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    bool verify_bls_proofs_file = false;
-    bool first_arg = true;
-    std::string hf21_bls_proofs_file{};
     for (auto& arg : args) {
-        if (arg == "--verify-bls-proofs-file"sv) {
-            if (first_arg) {
-                first_arg = false;
-                verify_bls_proofs_file = true;
-                continue;
-            } else
-                return usage(
-                        arg,
-                        "--verify-bls-proofs-file only works if it and the filename are the only "
-                        "arguments");
-        }
-        first_arg = false;
-        if (verify_bls_proofs_file) {
-            if (!hf21_bls_proofs_file.empty())
-                return usage(
-                        arg,
-                        "--verify-bls-proofs-file only works if it and the filename are the only "
-                        "arguments");
-            hf21_bls_proofs_file = arg;
-            continue;
-        }
         bool add = arg.starts_with('+');
         bool sub = arg.starts_with('-');
         if (add || sub)
@@ -166,62 +264,6 @@ int main(int argc, char* argv[]) {
             }
             n_sig++;
         }
-    }
-
-    if (verify_bls_proofs_file) {
-        if (hf21_bls_proofs_file.empty())
-            return usage(
-                    "",
-                    "--verify-bls-proofs-file only works if it and the filename are the only "
-                    "arguments");
-
-        std::string contents;
-        if (!tools::slurp_file(hf21_bls_proofs_file, contents)) {
-            fmt::print("Failed to read file {}\n", hf21_bls_proofs_file);
-            return 4;
-        }
-
-        auto lines = tools::split(contents, "\n");
-
-        bool first = true;
-        int fail_count = 0;
-        int line_number = 0;
-        for (const auto& line : lines) {
-            line_number++;
-            // first line is a table header
-            if (first) {
-                first = false;
-                continue;
-            }
-            if (line.empty())
-                continue;
-
-            auto parts = tools::split(line, " ");
-
-            auto pubkey_ed25519 = tools::make_from_hex_guts<crypto::ed25519_public_key>(parts[3]);
-            auto pubkey = tools::make_from_hex_guts<crypto::public_key>(parts[1]);
-            auto pubkey_bls = tools::make_from_hex_guts<eth::bls_public_key>(parts[5]);
-            auto pop_bls = tools::make_from_hex_guts<eth::bls_signature>(parts[6]);
-
-            auto pop = tools::concat_guts<uint8_t>(pubkey_bls, pubkey);
-            if (!eth::verify(
-                        cryptonote::network_type_from_string("mainnet"),
-                        pop_bls,
-                        pubkey_bls,
-                        pop,
-                        &crypto::null<eth::address>)) {
-                fmt::print(
-                        "\e[31;1mInvalid BLS proof of possession on line {} for node {} (ed "
-                        "{})\e[0m\n",
-                        line_number,
-                        pubkey,
-                        pubkey_ed25519);
-                fail_count++;
-            }
-        }
-
-        fmt::print("\nBLS verification failure count: {}\n", fail_count);
-        return 0;
     }
 
     if (verify && (!n_pk || !n_sig))

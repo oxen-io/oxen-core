@@ -48,6 +48,7 @@ extern "C" {
 #include "blockchain_db/blockchain_db.h"
 #include "blockchain_db/history.h"
 #include "blockchain_db/sqlite/rewards_db.h"
+#include "bls/bls381.h"
 #include "bls/bls_crypto.h"
 #include "checkpoints/checkpoints.h"
 #include "common/command_line.h"
@@ -224,6 +225,10 @@ static const command_line::arg_descriptor<std::string> arg_reorg_notify = {
         ""};
 static const command_line::arg_flag arg_keep_alt_blocks{
         "keep-alt-blocks", "Keep alternative blocks on restart"};
+static const command_line::arg_flag arg_keep_uptime_proofs{
+        "keep-uptime-proofs",
+        "Keep the latest uptime proof of every service node exactly as received, for the "
+        "get_all_uptime_proofs RPC.  Needs the sqlite blockchain database backend."};
 
 static const command_line::arg_descriptor<uint64_t> arg_store_quorum_history = {
         "store-quorum-history",
@@ -377,6 +382,7 @@ void core::init_options(boost::program_options::options_description& desc) {
     command_line::add_arg(desc, arg_block_notify);
     command_line::add_arg(desc, arg_reorg_notify);
     command_line::add_arg(desc, arg_keep_alt_blocks);
+    command_line::add_arg(desc, arg_keep_uptime_proofs);
 
     command_line::add_arg(desc, arg_store_quorum_history);
     command_line::add_arg(desc, arg_omq_quorumnet_public);
@@ -410,6 +416,7 @@ bool core::handle_command_line(const boost::program_options::variables_map& vm) 
     m_pad_transactions = get_arg(vm, arg_pad_transactions);
     m_offline = get_arg(vm, arg_offline);
     m_has_ip_check_disabled = get_arg(vm, arg_disable_ip_check);
+    m_keep_uptime_proofs = get_arg(vm, arg_keep_uptime_proofs);
     if (command_line::get_arg(vm, arg_test_drop_download) == true)
         test_drop_download();
 
@@ -1036,6 +1043,13 @@ std::unique_ptr<BlockchainDB> core::init_blockchain_db(
         log::error(logcat, "Unable to set up the blockchain database: {}", e.what());
         return nullptr;
     }
+    if (m_keep_uptime_proofs && backend != db_backend::sqlite) {
+        log::error(
+                globallogcat,
+                "--{} needs the sqlite blockchain database backend (--db-backend=sqlite)",
+                arg_keep_uptime_proofs.name);
+        return nullptr;
+    }
 
     folder /= db->get_db_name();
     log::info(globallogcat, "Loading {} blockchain from {} ...", to_string(backend), folder);
@@ -1145,6 +1159,9 @@ std::unique_ptr<BlockchainDB> core::init_blockchain_db(
                     history,
                     *complete);
     }
+
+    if (!m_keep_uptime_proofs && !db->is_read_only())
+        db->drop_raw_uptime_proofs();
 
     blockchain.set_user_options(
             blocks_threads, sync_on_blocks, sync_threshold, sync_mode, fast_sync);
@@ -1278,6 +1295,11 @@ bool core::init_service_keys() {
     crypto_sign_ed25519_sk_to_curve25519(keys.key_x25519.data(), keys.key_ed25519.data());
 
     // BLS pubkey, used by service nodes when interacting with the Ethereum smart contract
+    //
+    // TODO: the BN254 key is unused once the rewards contract has switched to BLS12-381 on every
+    // network; at that point this key file, and the BN254 key and signature in uptime proofs, can
+    // be removed.  Until then it is created and loaded as before, because when the keys are loaded
+    // oxend does not yet know whether the switch has happened.
     if (m_service_node && !init_key(
                                   m_config_folder / "key_bls",
                                   keys.key_bls,
@@ -1314,11 +1336,16 @@ bool core::init_service_keys() {
         if (std::memcmp(keys.pub.data(), keys.pub_ed25519.data(), 32))
             throw std::runtime_error{
                     "Internal error: unexpected primary pubkey and ed25519 pubkey mismatch"};
+
+        keys.key_bls381 = eth::bls381::derive_from_ed25519(keys.key_ed25519);
+        keys.pub_bls381 = eth::bls381::get_pubkey(keys.key_bls381);
     } else {
         keys.key.zero();
         keys.pub.zero();
         keys.key_bls.zero();
         keys.pub_bls.zero();
+        keys.key_bls381.zero();
+        keys.pub_bls381.zero();
     }
 
     auto style = fg(fmt::terminal_color::yellow) | fmt::emphasis::bold;
@@ -1336,7 +1363,13 @@ bool core::init_service_keys() {
     log::info(globallogcat, style, "- x25519: {:x}", keys.pub_x25519);
     // .snode address is the ed25519 pubkey, encoded with base32z and with .snode appended:
     if (m_service_node) {
-        log::info(globallogcat, style, "- bls: {:x}", keys.pub_bls);
+        log::info(globallogcat, style, "- bn254: {:x}", keys.pub_bls);
+        log::info(globallogcat, style, "- bls381: {:x}", keys.pub_bls381);
+        log::info(
+                globallogcat,
+                style,
+                "- bls381(uncomp.): {:x}",
+                eth::bls381::uncompress(keys.pub_bls381));
         log::info(globallogcat, style, "- lokinet: {:a}.snode", keys.pub_ed25519);
     }
 
@@ -2350,7 +2383,7 @@ bool core::submit_uptime_proof() {
                 m_quorumnet_port,
                 srouter_version,
                 lokinet_version);
-        auto req = proof.generate_request(hf_version);
+        auto req = proof.generate_request();
         relayed = get_protocol()->relay_uptime_proof(req, std::nullopt);
 
         if (relayed)
@@ -2406,8 +2439,11 @@ bool core::handle_uptime_proof(
         // height -1 or would use new rules 1 block too early
         proof = std::make_unique<uptime_proof::Proof>(
                 get_network_version(m_nettype, blockchain.get_current_blockchain_height() - 1),
+                service_node_list.bls381_active(),
                 m_nettype,
-                req.proof);
+                req);
+        if (m_keep_uptime_proofs)
+            proof->serialized_proof = req.proof;
 
         // devnet/stagenet don't have storage server or lokinet, so these should be 0; everywhere
         // else they should be non-zero.
@@ -2422,11 +2458,10 @@ bool core::handle_uptime_proof(
         }
 
     } catch (const std::exception& e) {
-        log::warning(logcat, "Service node proof deserialization failed: {}", e.what());
+        log::warning(logcat, "Rejecting uptime proof: {}", e.what());
         return false;
     }
 
-    proof->sig_ed25519 = tools::make_from_guts<crypto::ed25519_signature>(req.ed_sig);
     crypto::x25519_public_key x_pkey{};
     auto pubkey = proof->pubkey();
     bool result = service_node_list.handle_uptime_proof(
@@ -2737,6 +2772,16 @@ void core::do_uptime_proof_call() {
                 return;
             }
 
+            // The proof is still sent: whether it is accepted is up to the network, which rejects
+            // it while the mismatch lasts.
+            if (auto mismatch = service_nodes::own_bls381_key_mismatch(
+                        m_service_keys, sn_info.bls381_public_key))
+                log::error(
+                        globallogcat,
+                        fg(fmt::terminal_color::red) | fmt::emphasis::bold,
+                        "{}",
+                        *mismatch);
+
             {
                 std::vector<crypto::public_key> sn_pks;
                 auto sns = service_node_list.get_service_node_list_state();
@@ -2933,6 +2978,23 @@ void core::bls_exit_liquidation_request(
         bool liquidate,
         std::function<void(std::shared_ptr<const eth::bls_exit_liquidation_response>)> callback) {
     m_bls_aggregator->exit_liquidation_request(
+            pubkey,
+            liquidate ? eth::bls_exit_type::liquidate : eth::bls_exit_type::normal,
+            std::move(callback));
+}
+//-----------------------------------------------------------------------------------------------
+void core::bls381_rewards_request(
+        const eth::address& address,
+        uint64_t height,
+        std::function<void(std::shared_ptr<const eth::bls381_rewards_response>)> callback) {
+    m_bls_aggregator->bls381_rewards_request(address, height, std::move(callback));
+}
+//-----------------------------------------------------------------------------------------------
+void core::bls381_exit_request(
+        const crypto::public_key& pubkey,
+        bool liquidate,
+        std::function<void(std::shared_ptr<const eth::bls381_exit_response>)> callback) {
+    m_bls_aggregator->bls381_exit_request(
             pubkey,
             liquidate ? eth::bls_exit_type::liquidate : eth::bls_exit_type::normal,
             std::move(callback));
