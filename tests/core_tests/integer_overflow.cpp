@@ -57,7 +57,7 @@ namespace
 
   void append_tx_source_entry(std::vector<cryptonote::tx_source_entry>& sources, const transaction& tx, size_t out_idx)
   {
-    cryptonote::tx_source_entry se;
+    cryptonote::tx_source_entry se{};
     se.amount = tx.vout[out_idx].amount;
     se.push_output(0, std::get<cryptonote::txout_to_key>(tx.vout[out_idx].target).key, se.amount);
     se.real_output = 0;

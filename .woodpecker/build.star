@@ -16,7 +16,6 @@ lib_deps = [
     "libevent-dev",
     "libgmp-dev",
     "libgtest-dev",
-    "libhidapi-dev",
     "libreadline-dev",
     "libsodium-dev",
     "libsqlite3-dev",
@@ -24,7 +23,6 @@ lib_deps = [
     "libsystemd-dev",
     "libunbound-dev",
     "libunwind8-dev",
-    "libusb-1.0-0-dev",
     "libzstd-dev",
     "nettle-dev",
     "pkg-config",
@@ -57,47 +55,34 @@ default_cmake = {
     "BUILD_TESTS": True,
 }
 
-# The version string comes from `git describe --tags`, so the clone needs tags (which also makes it
-# a full rather than partial clone).  Submodules are left to the submodules step, below, because a
-# recursive checkout would drag in uWebSockets' junk.
-clone = [{
-    "name": "clone",
-    "image": "docker.io/woodpeckerci/plugin-git:2",
-    "settings": {"tags": True, "recursive": False},
-}]
-
-def submodules(image):
-    return {
-        "name": "submodules",
-        "image": image,
-        "commands": [
-            # uWebSockets includes nearly 900MB of crap via submodules that we don't use and want to
-            # clone on every CI job, so do this song and dance to get rid of the junk.
-            "git submodule update --init --depth=1 external/uWebSockets",
-            "cd external/uWebSockets",
-            "git rm fuzzing/seed-corpus",
-            "git submodule update --init --depth=1 uSockets",
-            "cd uSockets",
-            "git rm boringssl lsquic",
-            "cd ../../..",
-            "git submodule update --init --recursive --depth=1 --jobs=4",
-        ],
-    }
-
 def cmake_args(opts):
     return " ".join([
         "-D%s=%s" % (k, ("ON" if v else "OFF") if type(v) == "bool" else v)
         for k, v in opts.items()
     ])
 
-# The commands, run from the top of the checkout, that configure and build in build/, check that
-# oxend starts, run the test suite if wanted, and then run `package`.
-def build_commands(cmake, jobs, oxend, test_oxend, run_tests, package):
+def build_opts(cmake, run_tests):
     opts = dict(default_cmake)
     opts.update(cmake)
     if run_tests:
         opts["BUILD_TESTS"] = True
+    return opts
 
+# Returns the clone step's settings for a build with the CMake options `opts`.  The clone step
+# fetches the repository at depth 1 with the submodules .woodpecker/conf/clone.yaml doesn't skip,
+# and a build can skip more of them: googletest is only used by the tests, and libuv only by Windows
+# and macOS builds.
+def clone_settings(opts, libuv):
+    skip = []
+    if not opts["BUILD_TESTS"]:
+        skip.append("/external/googletest")
+    if not libuv:
+        skip.append("/external/libuv")
+    return {"skip": skip} if skip else {}
+
+# The commands, run from the top of the checkout, that configure and build in build/, check that
+# oxend starts, run the test suite if wanted, and then run `package`.
+def build_commands(opts, jobs, oxend, test_oxend, run_tests, package):
     cmds = [
         "mkdir build",
         "cd build",
@@ -128,14 +113,16 @@ def upload(image, setup = []):
         "when": [{"event": ["push", "tag", "manual"], "repo": canonical_repo}],
     }
 
-def workflow(name, labels, steps):
-    return {
+def workflow(name, labels, steps, clone_settings = {}):
+    wf = {
         "name": name,
         "labels": labels,
         "when": [{"event": events}],
-        "clone": clone,
         "steps": steps,
     }
+    if clone_settings:
+        wf["clone_settings"] = clone_settings
+    return wf
 
 def linux(
         name,
@@ -143,11 +130,13 @@ def linux(
         arch = "amd64",
         deps = ["g++"] + lib_deps,
         cmake = {},
-        test_oxend = True,  # Simple oxend offline startup test
+        windows = False,  # A Windows cross-compile, whose oxend can't be started to test it
         run_tests = False,  # Runs full test suite
         package = [],
         jobs = 6):
     image = registry + image
+    opts = build_opts(dict({"CMAKE_CXX_FLAGS": "-fdiagnostics-color=always"}, **cmake), run_tests)
+    test_oxend = not windows
 
     labels = {"platform": "linux/" + arch, "backend": "docker"}
     if arch == "arm64":
@@ -155,7 +144,6 @@ def linux(
         labels["mem8"] = "yes"
 
     steps = [
-        submodules("docker.io/woodpeckerci/plugin-git:2"),
         {
             "name": "build",
             "image": image,
@@ -169,7 +157,7 @@ def linux(
                 "eatmydata " + apt_get + " install -y --no-install-recommends " +
                 " ".join(["cmake", "git", "ninja-build", "ccache"] + (["gdb"] if test_oxend else []) + deps),
             ] + build_commands(
-                dict({"CMAKE_CXX_FLAGS": "-fdiagnostics-color=always"}, **cmake),
+                opts,
                 jobs,
                 "../utils/build_scripts/ci-gdb.sh ./bin/oxend",
                 test_oxend,
@@ -184,7 +172,7 @@ def linux(
             apt_get + " update",
             apt_get + " install --no-install-recommends -y openssh-client",
         ]))
-    return workflow(name, labels, steps)
+    return workflow(name, labels, steps, clone_settings(opts, windows))
 
 def clang(version):
     return linux(
@@ -200,8 +188,11 @@ def clang(version):
     )
 
 def macos(name, arch, cmake = {}, run_tests = False, package = [], jobs = 6):
+    opts = build_opts(
+        dict({"CMAKE_CXX_FLAGS": "-fcolor-diagnostics", "OXEN_LOGGING_FORCE_SUBMODULES": True}, **cmake),
+        run_tests,
+    )
     steps = [
-        submodules("sh"),
         {
             "name": "build",
             "image": "sh",
@@ -211,7 +202,7 @@ def macos(name, arch, cmake = {}, run_tests = False, package = [], jobs = 6):
                 # basic system headers.  WTF apple:
                 'export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"',
             ] + build_commands(
-                dict({"CMAKE_CXX_FLAGS": "-fcolor-diagnostics", "OXEN_LOGGING_FORCE_SUBMODULES": True}, **cmake),
+                opts,
                 jobs,
                 "./bin/oxend",
                 True,
@@ -222,7 +213,12 @@ def macos(name, arch, cmake = {}, run_tests = False, package = [], jobs = 6):
     ]
     if package:
         steps.append(upload("sh"))
-    return workflow(name, {"platform": "darwin/" + arch, "backend": "local"}, steps)
+    return workflow(
+        name,
+        {"platform": "darwin/" + arch, "backend": "local"},
+        steps,
+        clone_settings(opts, True),
+    )
 
 package_tarxz = [
     "../utils/build_scripts/ci-check-static-libs.sh",
@@ -243,13 +239,13 @@ def main(ctx):
                 "eatmydata " + apt_get + " install --no-install-recommends -y git clang-format-19",
                 "./contrib/ci-format-verify.sh",
             ],
-        }]),
+        }], {"recursive": False}),
 
         linux("Debian sid with tests (amd64)", "debian-sid", run_tests = True,
               cmake = {"USE_LTO": True, "BUILD_EVERYTHING": True}),
         linux("Debian sid Debug (amd64)", "debian-sid",
               cmake = {"CMAKE_BUILD_TYPE": "Debug", "BUILD_EVERYTHING": True}),
-        clang(19),
+        clang(23),
         linux("Debian stable (i386)", "debian-stable/i386", cmake = {"ARCH_ID": "i386", "ARCH": "i686"}),
         linux("Debian bookworm (amd64)", "debian-bookworm"),
         linux("Ubuntu LTS (amd64)", "ubuntu-lts"),
@@ -278,7 +274,7 @@ def main(ctx):
                 "ARCH": "x86-64",
                 "BUILD_TESTS": False,
             },
-            test_oxend = False,
+            windows = True,
             package = ["ninja strip_binaries", "ninja create_zip"],
         ),
 

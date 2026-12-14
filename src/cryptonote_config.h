@@ -153,9 +153,6 @@ namespace hashkey {
     inline constexpr unsigned char WALLET_CACHE = 0x8d;
     inline constexpr unsigned char RPC_PAYMENT_NONCE = 0x58;
     inline constexpr unsigned char MEMORY = 'k';
-    inline constexpr std::string_view MULTISIG =
-            "Multisig\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-            "\x00\x00\x00\x00\x00"sv;
     inline constexpr std::string_view CLSAG_ROUND = "CLSAG_round"sv;
     inline constexpr std::string_view CLSAG_AGG_0 = "CLSAG_agg_0"sv;
     inline constexpr std::string_view CLSAG_AGG_1 = "CLSAG_agg_1"sv;

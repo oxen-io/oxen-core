@@ -48,22 +48,10 @@ struct signed_tx_set {
     std::unordered_map<crypto::public_key, crypto::key_image> tx_key_images;
 };
 
-struct multisig_tx_set {
-    std::vector<pending_tx> m_ptx;
-    std::unordered_set<crypto::public_key> m_signers;
-};
-
-template <class Archive>
-void serialize_object(Archive& ar, multisig_tx_set& x) {
-    field(ar, "m_ptx", x.m_ptx);
-    field(ar, "m_signers", x.m_signers);
-};
-
 }  // namespace wallet
 
 BOOST_CLASS_VERSION(wallet::unsigned_tx_set, 0)
 BOOST_CLASS_VERSION(wallet::signed_tx_set, 1)
-BOOST_CLASS_VERSION(wallet::multisig_tx_set, 1)
 
 namespace boost::serialization {
 
@@ -80,12 +68,6 @@ void serialize(Archive& a, wallet::signed_tx_set& x, const unsigned int ver) {
     if (ver < 1)
         return;
     a & x.tx_key_images;
-}
-
-template <class Archive>
-void serialize(Archive& a, wallet::multisig_tx_set& x, const unsigned int ver) {
-    a & x.m_ptx;
-    a & x.m_signers;
 }
 
 }  // namespace boost::serialization

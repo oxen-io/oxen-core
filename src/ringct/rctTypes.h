@@ -92,30 +92,6 @@ struct ctkey {
 typedef std::vector<ctkey> ctkeyV;
 typedef std::vector<ctkeyV> ctkeyM;
 
-// used for multisig data
-struct multisig_kLRki {
-    key k;
-    key L;
-    key R;
-    key ki;
-
-    ~multisig_kLRki() { sodium_memzero(&k, sizeof(k)); }
-};
-
-struct multisig_out {
-    std::vector<key> c;     // for all inputs
-    std::vector<key> mu_p;  // for all inputs
-    std::vector<key> c0;    // for all inputs
-
-    template <class Archive>
-    void serialize_object(Archive& ar) {
-        field(ar, "c", c);
-        field(ar, "mu_p", mu_p);
-        if (!mu_p.empty() && mu_p.size() != c.size())
-            throw std::runtime_error{"Invalid multisig output serialization"};
-    }
-};
-
 // data for passing the amount to the receiver secretly
 //  If the pedersen commitment to an amount is C = aG + bH,
 //  "mask" contains a 32 byte key a
@@ -784,7 +760,6 @@ struct hash<rct::key> {
 BLOB_SERIALIZER(rct::key);
 BLOB_SERIALIZER(rct::key64);
 BLOB_SERIALIZER(rct::ctkey);
-BLOB_SERIALIZER(rct::multisig_kLRki);
 BLOB_SERIALIZER(rct::boroSig);
 
 VARIANT_TAG(rct::key, "rct_key", 0x90);
@@ -800,8 +775,6 @@ VARIANT_TAG(rct::rangeSig, "rct_rangeSig", 0x99);
 VARIANT_TAG(rct::boroSig, "rct_boroSig", 0x9a);
 VARIANT_TAG(rct::rctSig, "rct_rctSig", 0x9b);
 VARIANT_TAG(rct::Bulletproof, "rct_bulletproof", 0x9c);
-VARIANT_TAG(rct::multisig_kLRki, "rct_multisig_kLR", 0x9d);
-VARIANT_TAG(rct::multisig_out, "rct_multisig_out", 0x9e);
 VARIANT_TAG(rct::clsag, "rct_clsag", 0x9f);
 
 #pragma GCC diagnostic pop

@@ -99,28 +99,6 @@ bool PendingTransactionImpl::commit(std::string_view filename_, bool overwrite, 
         }
         // Commit tx
         else {
-            auto multisigState = m_wallet.multisig(w);
-            if (multisigState.isMultisig && m_signers.size() < multisigState.threshold) {
-                throw std::runtime_error("Not enough signers to send multisig transaction");
-            }
-
-            const bool tx_cold_signed = w->get_account().get_device().has_tx_cold_sign();
-            if (tx_cold_signed) {
-                std::unordered_set<size_t> selected_transfers;
-                for (const tools::wallet2::pending_tx& ptx : m_pending_tx) {
-                    for (size_t s : ptx.selected_transfers) {
-                        selected_transfers.insert(s);
-                    }
-                }
-
-                w->cold_tx_aux_import(m_pending_tx, m_tx_device_aux);
-                bool r = w->import_key_images(m_key_images, 0, selected_transfers);
-                if (!r) {
-                    throw std::runtime_error(
-                            "Cold sign transaction submit failed - key image sync fail");
-                }
-            }
-
             while (!m_pending_tx.empty()) {
                 auto& ptx = m_pending_tx.back();
                 w->commit_tx(ptx, blink);
@@ -212,58 +190,6 @@ std::vector<std::set<uint32_t>> PendingTransactionImpl::subaddrIndices() const {
     for (const auto& ptx : m_pending_tx)
         result.push_back(ptx.construction_data.subaddr_indices);
     return result;
-}
-
-EXPORT
-std::string PendingTransactionImpl::multisigSignData() {
-    try {
-        if (!m_wallet.multisig().isMultisig) {
-            throw std::runtime_error("wallet is not multisig");
-        }
-
-        tools::wallet2::multisig_tx_set txSet;
-        txSet.m_ptx = m_pending_tx;
-        txSet.m_signers = m_signers;
-        auto cipher = m_wallet.wallet()->save_multisig_tx(txSet);
-
-        return oxenc::to_hex(cipher);
-    } catch (const std::exception& e) {
-        m_status = {Status_Error, std::string("Couldn't multisig sign data: ") + e.what()};
-    }
-
-    return std::string();
-}
-
-EXPORT
-void PendingTransactionImpl::signMultisigTx() {
-    try {
-        std::vector<crypto::hash> ignore;
-
-        tools::wallet2::multisig_tx_set txSet;
-        txSet.m_ptx = m_pending_tx;
-        txSet.m_signers = m_signers;
-
-        if (!m_wallet.wallet()->sign_multisig_tx(txSet, ignore)) {
-            throw std::runtime_error("couldn't sign multisig transaction");
-        }
-
-        std::swap(m_pending_tx, txSet.m_ptx);
-        std::swap(m_signers, txSet.m_signers);
-    } catch (const std::exception& e) {
-        m_status = {Status_Error, std::string("Couldn't sign multisig transaction: ") + e.what()};
-    }
-}
-
-EXPORT
-std::vector<std::string> PendingTransactionImpl::signersKeys() const {
-    std::vector<std::string> keys;
-    keys.reserve(m_signers.size());
-
-    for (const auto& signer : m_signers) {
-        keys.emplace_back(tools::base58::encode(cryptonote::t_serializable_object_to_blob(signer)));
-    }
-
-    return keys;
 }
 
 }  // namespace Wallet

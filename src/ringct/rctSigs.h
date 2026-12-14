@@ -76,9 +76,6 @@ clsag CLSAG_Gen(
         const keyV& C_nonzero,
         const key& C_offset,
         const unsigned int l,
-        const multisig_kLRki* kLRki,
-        key* mscout,
-        key* mspout,
         hw::device& hwdev);
 clsag CLSAG_Gen(
         const key& message,
@@ -90,16 +87,7 @@ clsag CLSAG_Gen(
         const key& C_offset,
         const unsigned int l);
 clsag proveRctCLSAGSimple(
-        const key&,
-        const ctkeyV&,
-        const ctkey&,
-        const key&,
-        const key&,
-        const multisig_kLRki*,
-        key*,
-        key*,
-        unsigned int,
-        hw::device&);
+        const key&, const ctkeyV&, const ctkey&, const key&, const key&, unsigned int, hw::device&);
 bool verRctCLSAGSimple(const key&, const clsag&, const ctkeyV&, const key&);
 
 // proveRange and verRange
@@ -153,8 +141,6 @@ rctSig genRctSimple(
         const std::vector<xmr_amount>& inamounts,
         const std::vector<xmr_amount>& outamounts,
         const keyV& amount_keys,
-        const std::vector<multisig_kLRki>* kLRki,
-        multisig_out* msout,
         xmr_amount txnFee,
         unsigned int mixin,
         const RCTConfig& rct_config,
@@ -168,8 +154,6 @@ rctSig genRctSimple(
         xmr_amount txnFee,
         const ctkeyM& mixRing,
         const keyV& amount_keys,
-        const std::vector<multisig_kLRki>* kLRki,
-        multisig_out* msout,
         const std::vector<unsigned int>& index,
         ctkeyV& outSk,
         const RCTConfig& rct_config,
@@ -190,10 +174,4 @@ xmr_amount decodeRctSimple(
         const rctSig& rv, const key& sk, unsigned int i, key& mask, hw::device& hwdev);
 xmr_amount decodeRctSimple(const rctSig& rv, const key& sk, unsigned int i, hw::device& hwdev);
 key get_pre_clsag_hash(const rctSig& rv, hw::device& hwdev);
-bool signMultisig(
-        rctSig& rv,
-        const std::vector<unsigned int>& indices,
-        const keyV& k,
-        const multisig_out& msout,
-        const key& secret_key);
 }  // namespace rct

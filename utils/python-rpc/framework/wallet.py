@@ -114,12 +114,11 @@ class Wallet(object):
         }
         return self.rpc.send_json_rpc_request(get_bulk_payments)
 
-    def describe_transfer(self, unsigned_txset = '', multisig_txset = ''):
+    def describe_transfer(self, unsigned_txset = ''):
         describe_transfer = {
             'method': 'describe_transfer',
             'params': {
                 'unsigned_txset': unsigned_txset,
-                'multisig_txset': multisig_txset,
             },
             'jsonrpc': '2.0', 
             'id': '0'
@@ -478,106 +477,6 @@ class Wallet(object):
             'id': '0'
         }
         return self.rpc.send_json_rpc_request(set_daemon)
-
-    def is_multisig(self):
-        is_multisig = {
-            'method': 'is_multisig',
-            'params' : {
-            },
-            'jsonrpc': '2.0', 
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(is_multisig)
-
-    def prepare_multisig(self):
-        prepare_multisig = {
-            'method': 'prepare_multisig',
-            'params' : {
-            },
-            'jsonrpc': '2.0', 
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(prepare_multisig)
-
-    def make_multisig(self, multisig_info, threshold, password = ''):
-        make_multisig = {
-            'method': 'make_multisig',
-            'params' : {
-                'multisig_info': multisig_info,
-                'threshold': threshold,
-                'password': password,
-            },
-            'jsonrpc': '2.0', 
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(make_multisig)
-
-    def finalize_multisig(self, multisig_info, password = ''):
-        finalize_multisig = {
-            'method': 'finalize_multisig',
-            'params' : {
-                'multisig_info': multisig_info,
-                'password': password,
-            },
-            'jsonrpc': '2.0',
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(finalize_multisig)
-
-    def exchange_multisig_keys(self, multisig_info, password = ''):
-        exchange_multisig_keys = {
-            'method': 'exchange_multisig_keys',
-            'params' : {
-                'multisig_info': multisig_info,
-                'password': password,
-            },
-            'jsonrpc': '2.0', 
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(exchange_multisig_keys)
-
-    def export_multisig_info(self):
-        export_multisig_info = {
-            'method': 'export_multisig_info',
-            'params' : {
-            },
-            'jsonrpc': '2.0', 
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(export_multisig_info)
-
-    def import_multisig_info(self, info = []):
-        import_multisig_info = {
-            'method': 'import_multisig_info',
-            'params' : {
-                'info': info
-            },
-            'jsonrpc': '2.0', 
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(import_multisig_info)
-
-    def sign_multisig(self, tx_data_hex):
-        sign_multisig = {
-            'method': 'sign_multisig',
-            'params' : {
-                'tx_data_hex': tx_data_hex
-            },
-            'jsonrpc': '2.0', 
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(sign_multisig)
-
-    def submit_multisig(self, tx_data_hex):
-        submit_multisig = {
-            'method': 'submit_multisig',
-            'params' : {
-                'tx_data_hex': tx_data_hex
-            },
-            'jsonrpc': '2.0', 
-            'id': '0'
-        }
-        return self.rpc.send_json_rpc_request(submit_multisig)
 
     def sign_transfer(self, unsigned_txset, export_raw = False, get_tx_keys = False):
         sign_transfer = {

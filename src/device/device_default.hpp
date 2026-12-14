@@ -39,21 +39,11 @@ class device_default : public hw::device {
   public:
     device_default() = default;
 
-    bool is_hardware_device() const override { return false; };
-
     /* ======================================================================= */
     /*                              SETUP/TEARDOWN                             */
     /* ======================================================================= */
     bool set_name(std::string_view name) override;
     std::string get_name() const override;
-
-    bool init() override;
-    bool release() override;
-
-    bool connect() override;
-    bool disconnect() override;
-
-    type get_type() const override { return type::SOFTWARE; };
 
     /* ======================================================================= */
     /*  LOCKER                                                                 */
@@ -65,8 +55,6 @@ class device_default : public hw::device {
     /* ======================================================================= */
     /*                             WALLET & ADDRESS                            */
     /* ======================================================================= */
-    bool get_public_address(cryptonote::account_public_address& pubkey) override;
-    bool get_secret_keys(crypto::secret_key& viewkey, crypto::secret_key& spendkey) override;
     bool generate_chacha_key(
             const cryptonote::account_keys& keys,
             crypto::chacha_key& key,
@@ -116,12 +104,6 @@ class device_default : public hw::device {
             const crypto::public_key& pub,
             const crypto::secret_key& sec,
             crypto::key_derivation& derivation) override;
-    bool conceal_derivation(
-            crypto::key_derivation& derivation,
-            const crypto::public_key& tx_pub_key,
-            const std::vector<crypto::public_key>& additional_tx_pub_keys,
-            const crypto::key_derivation& main_derivation,
-            const std::vector<crypto::key_derivation>& additional_derivations) override;
     bool derivation_to_scalar(
             const crypto::key_derivation& derivation,
             const size_t output_index,
@@ -227,8 +209,6 @@ class device_default : public hw::device {
             const rct::key& mu_P,
             const rct::key& mu_C,
             rct::key& s) override;
-
-    bool update_staking_tx_secret_key(crypto::secret_key& key) override;
 
     bool close_tx() override;
 };

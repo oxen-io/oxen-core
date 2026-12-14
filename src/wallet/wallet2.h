@@ -54,8 +54,6 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
 #include "cryptonote_core/oxen_name_system.h"
-#include "multisig_info.h"
-#include "multisig_sig.h"
 #include "node_rpc_proxy.h"
 #include "pending_tx.h"
 #include "ringct/rctOps.h"
@@ -158,31 +156,9 @@ class i_wallet2_callback {
     virtual void on_lw_unconfirmed_money_received(
             uint64_t height, const crypto::hash& txid, uint64_t amount) {}
     virtual void on_lw_money_spent(uint64_t height, const crypto::hash& txid, uint64_t amount) {}
-    // Device callbacks
-    virtual void on_device_button_request(uint64_t code) {}
-    virtual void on_device_button_pressed() {}
-    virtual std::optional<crypto::cleared_string> on_device_pin_request() { return std::nullopt; }
-    virtual std::optional<crypto::cleared_string> on_device_passphrase_request(bool& on_device) {
-        on_device = true;
-        return std::nullopt;
-    }
-    virtual void on_device_progress(const hw::device_progress& event) {};
     // Common callbacks
     virtual void on_pool_tx_removed(const crypto::hash& txid) {}
     virtual ~i_wallet2_callback() {}
-};
-
-class wallet_device_callback : public hw::i_device_callback {
-  public:
-    wallet_device_callback(wallet2* wallet) : wallet(wallet) {};
-    void on_button_request(uint64_t code = 0) override;
-    void on_button_pressed() override;
-    std::optional<crypto::cleared_string> on_pin_request() override;
-    std::optional<crypto::cleared_string> on_passphrase_request(bool& on_device) override;
-    void on_progress(const hw::device_progress& event) override;
-
-  private:
-    wallet2* wallet;
 };
 
 struct tx_money_got_in_out {
@@ -282,9 +258,6 @@ class wallet2 {
     static std::vector<std::string> has_deprecated_options(
             const boost::program_options::variables_map& vm);
     static bool has_disable_rpc_long_poll(const boost::program_options::variables_map& vm);
-    static std::string device_name_option(const boost::program_options::variables_map& vm);
-    static std::string device_derivation_path_option(
-            const boost::program_options::variables_map& vm);
     static void init_options(
             boost::program_options::options_description& desc_params,
             boost::program_options::options_description& hidden_params);
@@ -325,11 +298,6 @@ class wallet2 {
             bool no_spend_key,
             hw::device& hwdev,
             uint64_t kdf_rounds);
-    static bool query_device(
-            hw::device::type& device_type,
-            const fs::path& keys_file_name,
-            const crypto::cleared_string& password,
-            uint64_t kdf_rounds = 1);
 
     wallet2(cryptonote::network_type nettype = cryptonote::network_type::MAINNET,
             uint64_t kdf_rounds = 1,
@@ -431,7 +399,6 @@ class wallet2 {
     using pending_tx = wallet::pending_tx;
     using unsigned_tx_set = wallet::unsigned_tx_set;
     using signed_tx_set = wallet::signed_tx_set;
-    using multisig_tx_set = wallet::multisig_tx_set;
     using payment_container = std::unordered_multimap<crypto::hash, payment_details>;
 
     struct keys_file_data {
@@ -502,19 +469,6 @@ class wallet2 {
     };
 
     /*!
-     * \brief  Generates a wallet or restores one.
-     * \param  wallet_              Name of wallet file
-     * \param  password             Password of wallet file
-     * \param  multisig_data        The multisig restore info and keys
-     * \param  create_address_file  Whether to create an address file (defaults to yes)
-     */
-    void generate(
-            const fs::path& wallet_,
-            const crypto::cleared_string& password,
-            const crypto::cleared_string& multisig_data,
-            bool create_address_file = true);
-
-    /*!
      * \brief Generates a wallet or restores one.
      * \param  wallet_              Name of wallet file
      * \param  password             Password of wallet file
@@ -561,91 +515,6 @@ class wallet2 {
             const cryptonote::account_public_address& account_public_address,
             const crypto::secret_key& viewkey = crypto::secret_key(),
             bool create_address_file = true);
-    /*!
-     * \brief Restore a wallet from a hardware device
-     * \param  wallet_        Name of wallet file
-     * \param  password       Password of wallet file
-     * \param  device_name    name of HW to use
-     * \param  create_address_file     Whether to create an address file
-     * \param  hwdev_label    if non-nullopt, create a [wallet].hwdev.txt containing the
-     *                        specified string content (which can be empty).  Used to identify
-     *                        a hardware-backed wallet file with an optional comment.
-     * \param  status_callback callback to invoke with progress messages to display to the user
-     */
-    void restore_from_device(
-            const fs::path& wallet_,
-            const crypto::cleared_string& password,
-            const std::string& device_name,
-            bool create_address_file = false,
-            std::optional<std::string> hwdev_label = std::nullopt,
-            std::function<void(std::string msg)> status_callback = {});
-
-    /*!
-     * \brief Creates a multisig wallet
-     * \return empty if done, non empty if we need to send another string
-     * to other participants
-     */
-    std::string make_multisig(
-            const crypto::cleared_string& password,
-            const std::vector<std::string>& info,
-            uint32_t threshold);
-    /*!
-     * \brief Creates a multisig wallet
-     * \return empty if done, non empty if we need to send another string
-     * to other participants
-     */
-    std::string make_multisig(
-            const crypto::cleared_string& password,
-            const std::vector<crypto::secret_key>& view_keys,
-            const std::vector<crypto::public_key>& spend_keys,
-            uint32_t threshold);
-    std::string exchange_multisig_keys(
-            const crypto::cleared_string& password, const std::vector<std::string>& info);
-    /*!
-     * \brief Any but first round of keys exchange
-     */
-    std::string exchange_multisig_keys(
-            const crypto::cleared_string& password,
-            std::unordered_set<crypto::public_key> pkeys,
-            std::vector<crypto::public_key> signers);
-    /*!
-     * \brief Finalizes creation of a multisig wallet
-     */
-    bool finalize_multisig(
-            const crypto::cleared_string& password, const std::vector<std::string>& info);
-    /*!
-     * \brief Finalizes creation of a multisig wallet
-     */
-    bool finalize_multisig(
-            const crypto::cleared_string& password,
-            const std::unordered_set<crypto::public_key>& pkeys,
-            std::vector<crypto::public_key> signers);
-    /*!
-     * Get a packaged multisig information string
-     */
-    std::string get_multisig_info() const;
-    /*!
-     * Verifies and extracts keys from a packaged multisig information string
-     */
-    static bool verify_multisig_info(
-            const std::string& data, crypto::secret_key& skey, crypto::public_key& pkey);
-    /*!
-     * Verifies and extracts keys from a packaged multisig information string
-     */
-    static bool verify_extra_multisig_info(
-            const std::string& data,
-            std::unordered_set<crypto::public_key>& pkeys,
-            crypto::public_key& signer);
-    /*!
-     * Export multisig info
-     * This will generate and remember new k values
-     */
-    std::string export_multisig();
-    /*!
-     * Import a set of multisig info from multisig partners
-     * \return the number of inputs which were imported
-     */
-    size_t import_multisig(std::vector<std::string> info);
     /*!
      * \brief Rewrites to the wallet file for wallet upgrade (doesn't generate key, assumes it's
      * already there) \param wallet_name Name of wallet file (should exist) \param password Password
@@ -798,16 +667,7 @@ class wallet2 {
 
     cryptonote::network_type nettype() const { return m_nettype; }
     bool watch_only() const { return m_watch_only; }
-    bool multisig(bool* ready = NULL, uint32_t* threshold = NULL, uint32_t* total = NULL) const;
-    bool has_multisig_partial_key_images() const;
     bool has_unknown_key_images() const;
-    bool get_multisig_seed(
-            crypto::cleared_string& seed,
-            const crypto::cleared_string& passphrase = std::string(),
-            bool raw = true) const;
-    bool key_on_device() const { return get_device_type() != hw::device::type::SOFTWARE; }
-    hw::device::type get_device_type() const { return m_key_device_type; }
-    bool reconnect_device();
 
     // locked & unlocked balance of given or current subaddress account
     uint64_t balance(uint32_t subaddr_index_major, bool strict) const;
@@ -842,11 +702,6 @@ class wallet2 {
     void commit_tx(std::vector<pending_tx>& ptx_vector, bool blink = false);
     bool save_tx(const std::vector<pending_tx>& ptx_vector, const fs::path& filename) const;
     std::string dump_tx_to_str(const std::vector<pending_tx>& ptx_vector) const;
-    std::string save_multisig_tx(multisig_tx_set txs);
-    bool save_multisig_tx(const multisig_tx_set& txs, const fs::path& filename);
-    std::string save_multisig_tx(const std::vector<pending_tx>& ptx_vector);
-    bool save_multisig_tx(const std::vector<pending_tx>& ptx_vector, const fs::path& filename);
-    multisig_tx_set make_multisig_tx_set(const std::vector<pending_tx>& ptx_vector) const;
     // load unsigned tx from file and sign it. Takes confirmation callback as argument. Used by the
     // cli wallet
     bool sign_tx(
@@ -926,37 +781,6 @@ class wallet2 {
     bool sanity_check(
             const std::vector<pending_tx>& ptx_vector,
             std::vector<cryptonote::tx_destination_entry> dsts) const;
-    void cold_tx_aux_import(
-            const std::vector<pending_tx>& ptx, const std::vector<std::string>& tx_device_aux);
-    void cold_sign_tx(
-            const std::vector<pending_tx>& ptx_vector,
-            signed_tx_set& exported_txs,
-            std::vector<cryptonote::address_parse_info> const& dsts_info,
-            std::vector<std::string>& tx_device_aux);
-    uint64_t cold_key_image_sync(uint64_t& spent, uint64_t& unspent);
-    void device_show_address(
-            uint32_t account_index,
-            uint32_t address_index,
-            const std::optional<crypto::hash8>& payment_id);
-    bool parse_multisig_tx_from_str(
-            std::string_view multisig_tx_st, multisig_tx_set& exported_txs) const;
-    bool load_multisig_tx(
-            std::string blob,
-            multisig_tx_set& exported_txs,
-            std::function<bool(const multisig_tx_set&)> accept_func = NULL);
-    bool load_multisig_tx_from_file(
-            const fs::path& filename,
-            multisig_tx_set& exported_txs,
-            std::function<bool(const multisig_tx_set&)> accept_func = NULL);
-    bool sign_multisig_tx_from_file(
-            const fs::path& filename,
-            std::vector<crypto::hash>& txids,
-            std::function<bool(const multisig_tx_set&)> accept_func);
-    bool sign_multisig_tx(multisig_tx_set& exported_txs, std::vector<crypto::hash>& txids);
-    bool sign_multisig_tx_to_file(
-            multisig_tx_set& exported_txs,
-            const fs::path& filename,
-            std::vector<crypto::hash>& txids);
     std::vector<pending_tx> create_unmixable_sweep_transactions();
     void discard_unmixable_outputs();
     bool check_connection(
@@ -1081,7 +905,6 @@ class wallet2 {
             crypto::key_image const* key_image = nullptr) const;
 
     uint64_t get_last_block_reward() const { return m_last_block_reward; }
-    uint64_t get_device_last_key_image_sync() const { return m_device_last_key_image_sync; }
     uint64_t get_immutable_height() const { return m_immutable_height; }
 
     template <class t_archive>
@@ -1185,12 +1008,17 @@ class wallet2 {
         if (ver < 25)
             return;
         a & m_last_block_reward;
+        // Versions 26 and 27 added data for hardware wallets, which are no longer supported.  The
+        // fields stay in the format, read and written as empty values, so that cache files keep
+        // loading in both older and newer versions.
         if (ver < 26)
             return;
-        a & m_tx_device;
+        std::unordered_map<crypto::hash, std::string> dummy_tx_device;
+        a & dummy_tx_device;
         if (ver < 27)
             return;
-        a & m_device_last_key_image_sync;
+        uint64_t dummy_device_last_key_image_sync = 0;
+        a & dummy_device_last_key_image_sync;
         if (ver < 28)
             return;
         a & m_cold_key_images;
@@ -1256,21 +1084,7 @@ class wallet2 {
     void inactivity_lock_timeout(std::chrono::seconds seconds) {
         m_inactivity_lock_timeout = seconds;
     }
-    const std::string& device_name() const { return m_device_name; }
-    const std::string& device_address() const { return m_device_address; }
-    void device_name(std::string device_name) { m_device_name = std::move(device_name); }
-    void device_address(std::string device_address) {
-        m_device_address = std::move(device_address);
-    }
-    const std::string& device_derivation_path() const { return m_device_derivation_path; }
-    void device_derivation_path(const std::string& device_derivation_path) {
-        m_device_derivation_path = device_derivation_path;
-    }
 
-    bool get_tx_key_cached(
-            const crypto::hash& txid,
-            crypto::secret_key& tx_key,
-            std::vector<crypto::secret_key>& additional_tx_keys) const;
     void set_tx_key(
             const crypto::hash& txid,
             const crypto::secret_key& tx_key,
@@ -1278,7 +1092,7 @@ class wallet2 {
     bool get_tx_key(
             const crypto::hash& txid,
             crypto::secret_key& tx_key,
-            std::vector<crypto::secret_key>& additional_tx_keys);
+            std::vector<crypto::secret_key>& additional_tx_keys) const;
     void check_tx_key(
             const crypto::hash& txid,
             const crypto::secret_key& tx_key,
@@ -1417,9 +1231,6 @@ class wallet2 {
     void set_tx_note(const crypto::hash& txid, const std::string& note);
     std::string get_tx_note(const crypto::hash& txid) const;
 
-    void set_tx_device_aux(const crypto::hash& txid, const std::string& aux);
-    std::string get_tx_device_aux(const crypto::hash& txid) const;
-
     void set_description(const std::string& description);
     std::string get_description() const;
 
@@ -1467,25 +1278,6 @@ class wallet2 {
             std::string_view data,
             const cryptonote::account_public_address& address,
             std::string_view signature);
-
-    /*!
-     * \brief sign_multisig_participant signs given message with the multisig public signer key
-     * \param data                      message to sign
-     * \throws                          if wallet is not multisig
-     * \return                          signature
-     */
-    std::string sign_multisig_participant(std::string_view data) const;
-    /*!
-     * \brief verify_with_public_key verifies message was signed with given public key
-     * \param data                   message
-     * \param public_key             public key to check signature
-     * \param signature              signature of the message
-     * \return                       true if the signature is correct
-     */
-    bool verify_with_public_key(
-            std::string_view data,
-            const crypto::public_key& public_key,
-            std::string_view signature) const;
 
     // Import/Export wallet data
     std::pair<size_t, std::vector<transfer_details>> export_outputs(bool all = false) const;
@@ -1619,11 +1411,6 @@ class wallet2 {
     const char* const ATTRIBUTE_DESCRIPTION = "wallet2.description";
     void set_attribute(const std::string& key, const std::string& value);
     std::optional<std::string> get_attribute(const std::string& key) const;
-
-    crypto::public_key get_multisig_signer_public_key(const crypto::secret_key& spend_skey) const;
-    crypto::public_key get_multisig_signer_public_key() const;
-    crypto::public_key get_multisig_signing_public_key(size_t idx) const;
-    crypto::public_key get_multisig_signing_public_key(const crypto::secret_key& skey) const;
 
     template <std::derived_from<cryptonote::rpc::BINARY> RPC>
     bool invoke_http(
@@ -2030,18 +1817,6 @@ class wallet2 {
             bool pool,
             bool blink);
     void trim_hashchain();
-    crypto::key_image get_multisig_composite_key_image(size_t n) const;
-    rct::multisig_kLRki get_multisig_composite_kLRki(
-            size_t n,
-            const std::unordered_set<crypto::public_key>& ignore_set,
-            std::unordered_set<rct::key>& used_L,
-            std::unordered_set<rct::key>& new_used_L) const;
-    rct::multisig_kLRki get_multisig_kLRki(size_t n, const rct::key& k) const;
-    rct::key get_multisig_k(size_t idx, const std::unordered_set<rct::key>& used_L) const;
-    void update_multisig_rescan_info(
-            const std::vector<std::vector<rct::key>>& multisig_k,
-            const std::vector<std::vector<wallet::multisig_info>>& info,
-            size_t n);
     bool add_rings(const crypto::chacha_key& key, const cryptonote::transaction_prefix& tx);
     bool add_rings(const cryptonote::transaction_prefix& tx);
     bool remove_rings(const cryptonote::transaction_prefix& tx);
@@ -2057,14 +1832,6 @@ class wallet2 {
     bool get_output_blacklist(std::vector<uint64_t>& blacklist);
 
     uint64_t get_segregation_fork_height() const;
-    void unpack_multisig_info(
-            const std::vector<std::string>& info,
-            std::vector<crypto::public_key>& public_keys,
-            std::vector<crypto::secret_key>& secret_keys) const;
-    bool unpack_extra_multisig_info(
-            const std::vector<std::string>& info,
-            std::vector<crypto::public_key>& signers,
-            std::unordered_set<crypto::public_key>& pkeys) const;
 
     void cache_tx_data(
             const cryptonote::transaction& tx,
@@ -2073,20 +1840,13 @@ class wallet2 {
     std::shared_ptr<std::map<std::pair<uint64_t, uint64_t>, size_t>> create_output_tracker_cache()
             const;
 
-    void init_type(hw::device::type device_type);
+    void init_standard_account();
     void setup_new_blockchain();
     void create_keys_file(
             const fs::path& wallet_,
             bool watch_only,
             const crypto::cleared_string& password,
             bool create_address_file);
-
-    wallet_device_callback* get_device_callback();
-    void on_device_button_request(uint64_t code);
-    void on_device_button_pressed();
-    std::optional<crypto::cleared_string> on_device_pin_request();
-    std::optional<crypto::cleared_string> on_device_passphrase_request(bool& on_device);
-    void on_device_progress(const hw::device_progress& event);
 
     std::string get_rpc_status(std::string_view s) const;
 
@@ -2121,27 +1881,17 @@ class wallet2 {
     std::pair<std::map<std::string, std::string>, std::vector<std::string>> m_account_tags;
     uint64_t m_upper_transaction_weight_limit;  // TODO: auto-calc this value or request from
                                                 // daemon, now use some fixed value
-    const std::vector<std::vector<wallet::multisig_info>>* m_multisig_rescan_info;
-    const std::vector<std::vector<rct::key>>* m_multisig_rescan_k;
     std::unordered_map<crypto::public_key, crypto::key_image> m_cold_key_images;
 
     std::atomic<bool> m_run;
 
     bool m_trusted_daemon;
     i_wallet2_callback* m_callback;
-    hw::device::type m_key_device_type;
     cryptonote::network_type m_nettype;
     uint64_t m_kdf_rounds;
     std::string seed_language; /*!< Language of the mnemonics (seed). */
     bool is_old_file_format;   /*!< Whether the wallet file is of an old file format */
     bool m_watch_only;         /*!< no spend key */
-    bool m_multisig;           /*!< if > 1 spend secret key will not match spend public key */
-    uint32_t m_multisig_threshold;
-    std::vector<crypto::public_key> m_multisig_signers;
-    // in case of general M/N multisig wallet we should perform N - M + 1 key exchange rounds and
-    // remember how many rounds are passed.
-    uint32_t m_multisig_rounds_passed;
-    std::vector<crypto::public_key> m_multisig_derivations;
     bool m_always_confirm_transfers;
     bool m_print_ring_members;
     bool m_store_tx_info; /*!< request txkey to be returned in RPC, and store in the wallet cache
@@ -2173,16 +1923,9 @@ class wallet2 {
     NodeRPCProxy m_node_rpc_proxy;
     std::unordered_set<crypto::hash> m_scanned_pool_txs[2];
     size_t m_subaddress_lookahead_major, m_subaddress_lookahead_minor;
-    std::string m_device_name;
-    std::string m_device_address;
-    std::string m_device_derivation_path;
-    uint64_t m_device_last_key_image_sync;
     bool m_offline;
     uint64_t m_immutable_height;
     uint32_t m_rpc_version;
-
-    // Aux transaction data from device
-    std::unordered_map<crypto::hash, std::string> m_tx_device;
 
     fs::path m_ring_database;
     bool m_ring_history_saved;
@@ -2200,7 +1943,6 @@ class wallet2 {
     bool m_unattended;
 
     std::shared_ptr<tools::Notify> m_tx_notify;
-    std::unique_ptr<wallet_device_callback> m_device_callback;
 
     inline static std::mutex default_daemon_address_mutex;
     inline static std::string default_daemon_address;

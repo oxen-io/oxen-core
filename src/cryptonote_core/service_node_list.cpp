@@ -58,7 +58,6 @@
 #include "common/random.h"
 #include "common/systemd.h"
 #include "common/threadpool.h"
-#include "common/tracy_shim.h"
 #include "common/util.h"
 #include "crypto/crypto.h"
 #include "crypto/eth.h"
@@ -517,7 +516,6 @@ static std::vector<service_nodes::pubkey_and_sninfo> sort_and_filter(
 }
 
 size_t service_node_list::state_t::active_service_nodes_count() const {
-    ZoneScoped;
     return std::count_if(
             service_nodes_infos.begin(), service_nodes_infos.end(), [](const auto& info) {
                 return info.second->is_active();
@@ -525,7 +523,6 @@ size_t service_node_list::state_t::active_service_nodes_count() const {
 }
 
 std::vector<pubkey_and_sninfo> service_node_list::state_t::active_service_nodes_infos() const {
-    ZoneScoped;
     return sort_and_filter(
             service_nodes_infos,
             [](const service_node_info& info) { return info.is_active(); },
@@ -708,7 +705,6 @@ bool service_node_list::is_key_image_locked(
 }
 
 std::optional<registration_details> reg_tx_extract_fields(const cryptonote::transaction& tx) {
-    ZoneScoped;
     cryptonote::tx_extra_service_node_register registration;
     if (!get_field_from_tx_extra(tx.extra, registration))
         return std::nullopt;
@@ -823,7 +819,6 @@ void validate_registration(
         uint64_t staking_requirement,
         uint64_t block_timestamp,
         const registration_details& reg) {
-    ZoneScoped;
     if (hf_version == feature::ETH_TRANSITION)
         throw invalid_registration{
                 "New registrations are disabled during OXEN->SESH transition period"};
@@ -1014,7 +1009,6 @@ bool tx_get_staking_components(
         cryptonote::transaction_prefix const& tx,
         staking_components* contribution,
         crypto::hash const& txid) {
-    ZoneScoped;
     staking_components contribution_unused_ = {};
     if (!contribution)
         contribution = &contribution_unused_;
@@ -1039,7 +1033,6 @@ bool tx_get_staking_components(
 
 bool tx_get_staking_components(
         cryptonote::transaction const& tx, staking_components* contribution) {
-    ZoneScoped;
     bool result = tx_get_staking_components(tx, contribution, cryptonote::get_transaction_hash(tx));
     return result;
 }
@@ -1050,13 +1043,9 @@ bool tx_get_staking_components_and_amounts(
         cryptonote::transaction const& tx,
         uint64_t block_height,
         staking_components* contribution) {
-    ZoneScoped;
-
-    TracyCZoneN(setup_dummy_staking_component, "Setup dummy staking component", true);
     staking_components contribution_unused_ = {};
     if (!contribution)
         contribution = &contribution_unused_;
-    TracyCZoneEnd(setup_dummy_staking_component);
 
     if (!tx_get_staking_components(tx, contribution))
         return false;
@@ -1075,7 +1064,6 @@ bool tx_get_staking_components_and_amounts(
     // r := TX Secret Key   (we pack secret key into tx extra,  'parsed_contribution.tx_key`)
 
     // Calulate 'Derivation := Hs(Ar)G'
-    TracyCZoneN(calc_derivation, "Calc derivation Hs(Ar)G", true);
     crypto::key_derivation derivation;
     if (!crypto::generate_key_derivation(
                 contribution->address.m_view_public_key, contribution->tx_key, derivation)) {
@@ -1086,7 +1074,6 @@ bool tx_get_staking_components_and_amounts(
                 cryptonote::get_transaction_hash(tx));
         return false;
     }
-    TracyCZoneEnd(calc_derivation);
 
     hw::device& hwdev = hw::get_device("default");
     contribution->transferred = 0;
@@ -1103,7 +1090,6 @@ bool tx_get_staking_components_and_amounts(
         // as you need the recipients private keys to generate the key image that
         // would be generated, when they want to spend it in the future.
 
-        TracyCZoneN(key_image_proofs_zone, "Get key image proofs", true);
         cryptonote::tx_extra_tx_key_image_proofs key_image_proofs;
         if (!get_field_from_tx_extra(tx.extra, key_image_proofs)) {
             log::info(
@@ -1114,7 +1100,6 @@ bool tx_get_staking_components_and_amounts(
                     cryptonote::get_transaction_hash(tx));
             stake_decoded = false;
         }
-        TracyCZoneEnd(key_image_proofs_zone);
 
         for (size_t output_index = 0; stake_decoded && output_index < tx.vout.size();
              ++output_index) {
@@ -1139,7 +1124,6 @@ bool tx_get_staking_components_and_amounts(
 
             crypto::public_key ephemeral_pub_key;
             {
-                TracyCZoneN(derive_public_key, "Derive ephemeral public key", true);
                 // P' := Derivation + B
                 if (!hwdev.derive_public_key(
                             derivation,
@@ -1155,7 +1139,6 @@ bool tx_get_staking_components_and_amounts(
                             output_index);
                     continue;
                 }
-                TracyCZoneEnd(derive_public_key);
 
                 // Stealth address public key should match the public key referenced in the TX only
                 // if valid information is given.
@@ -1183,7 +1166,6 @@ bool tx_get_staking_components_and_amounts(
             // The signer can try falsify the key image, but the equation used to
             // construct the key image is re-derived by the verifier, false key
             // images will not match the re-derived key image.
-            TracyCZoneN(check_key_image_proofs, "Check key image proofs", true);
             for (auto proof = key_image_proofs.proofs.begin();
                  proof != key_image_proofs.proofs.end();
                  proof++) {
@@ -1200,12 +1182,10 @@ bool tx_get_staking_components_and_amounts(
                 key_image_proofs.proofs.erase(proof);
                 break;
             }
-            TracyCZoneEnd(check_key_image_proofs);
         }
     }
 
     if (hf_version < hf::hf11_infinite_staking) {
-        ZoneScopedN("Check unlock time");
         // Pre Infinite Staking, we only need to prove the amount sent is
         // sufficient to become a contributor to the Service Node and that there
         // is sufficient lock time on the staking output.
@@ -1236,7 +1216,6 @@ bool tx_get_staking_components_and_amounts(
 /// copy. Returns the non-const service_node_info (which is now held by the passed-in shared_ptr
 /// lvalue ref).
 static service_node_info& duplicate_info(std::shared_ptr<const service_node_info>& info_ptr) {
-    ZoneScoped;
     auto new_ptr = std::make_shared<service_node_info>(*info_ptr);
     info_ptr = new_ptr;
     return *new_ptr;
@@ -1250,7 +1229,6 @@ bool service_node_list::state_t::process_state_change_tx(
         const cryptonote::block& block,
         const cryptonote::transaction& tx,
         const service_node_keys* my_keys) {
-    ZoneScoped;
     if (tx.type != cryptonote::txtype::state_change)
         return false;
 
@@ -1544,7 +1522,6 @@ bool service_node_list::state_t::process_key_image_unlock_tx(
         cryptonote::hf hf_version,
         uint64_t block_height,
         const cryptonote::transaction& tx) {
-    ZoneScoped;
     if (hf_version >= feature::ETH_BLS) {
         log::warning(
                 logcat,
@@ -1644,7 +1621,6 @@ bool service_node_list::state_t::is_premature_unlock(
         cryptonote::hf hf_version,
         uint64_t block_height,
         const cryptonote::transaction& tx) const {
-    ZoneScoped;
     if (hf_version != hf::hf19_reward_batching)
         return false;
     crypto::public_key snode_key;
@@ -1691,7 +1667,6 @@ bool is_registration_tx(
         uint64_t staking_requirement,
         crypto::public_key& key,
         service_node_info& info) {
-    ZoneScoped;
     auto maybe_reg = reg_tx_extract_fields(tx);
     if (!maybe_reg)
         return false;
@@ -1858,7 +1833,6 @@ validate_ethereum_registration(
         uint64_t block_height,
         uint32_t index,
         uint64_t staking_requirement) {
-    ZoneScoped;
     auto reg = eth_reg_v2_details(hf_version, new_sn);
 
     validate_registration(
@@ -1910,7 +1884,6 @@ bool service_node_list::state_t::process_registration_tx(
         const cryptonote::transaction& tx,
         uint32_t index,
         const service_node_keys* my_keys) {
-    ZoneScoped;
     const auto hf_version = block.major_version;
     uint64_t const block_timestamp = block.timestamp;
     uint64_t const block_height = block.get_height();
@@ -2000,7 +1973,6 @@ bool service_node_list::state_t::process_registration_tx(
 
 static eth::event::StateChangeVariant get_event_from_tx(const cryptonote::transaction& tx) {
     using namespace eth::event;
-    ZoneScoped;
     StateChangeVariant result;
     bool success = false;
     if (tx.type == cryptonote::txtype::ethereum_new_service_node_v2)
@@ -2033,7 +2005,6 @@ static std::tuple<crypto::public_key, std::string, uint64_t> eth_tx_info(
         const service_node_list& snl,
         const cryptonote::transaction& tx,
         EmitTextDescription emit_text) {
-    ZoneScoped;
     auto result = std::make_tuple(crypto::null<crypto::public_key>, "unknown"s, uint64_t{0});
     auto& [pk, type, val] = result;
 
@@ -2153,7 +2124,6 @@ void service_node_list::state_t::process_new_ethereum_tx(
         const cryptonote::block& block,
         const cryptonote::transaction& tx,
         const service_node_keys* my_keys) {
-    ZoneScoped;
     const auto hf_version = block.major_version;
     uint64_t const block_height = block.get_height();
     auto tx_hash = get_transaction_hash(tx);
@@ -2203,7 +2173,6 @@ void service_node_list::state_t::process_new_ethereum_tx(
 
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::NewServiceNodeV2& new_sn, const confirm_metadata& confirm) {
-    ZoneScoped;
     confirm_result result = {};
     if (service_nodes_infos.count(new_sn.sn_pubkey)) {
         log::warning(
@@ -2264,7 +2233,6 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
 
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::ServiceNodeExitRequest& remreq, const confirm_metadata& confirm) {
-    ZoneScoped;
     confirm_result result = {};
     crypto::public_key snode_pk = find_public_key(remreq.bls_pubkey);
     if (!snode_pk) {
@@ -2327,7 +2295,6 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
 
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::ServiceNodeExit& exit, const confirm_metadata& confirm) {
-    ZoneScoped;
     confirm_result result = {};
     // NOTE: Retrieve node from the staging area
     auto node = std::find_if(
@@ -2492,7 +2459,6 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
 
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::StakingRequirementUpdated& req_change, const confirm_metadata& confirm) {
-    ZoneScoped;
     confirm_result result = {};
     auto old_staking_requirement = get_staking_requirement(confirm.nettype);
     staking_requirement = req_change.staking_requirement;
@@ -2521,7 +2487,6 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
 
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::ServiceNodePurge& purge, const confirm_metadata& confirm) {
-    ZoneScoped;
     confirm_result result = {};
     auto pk = find_public_key(purge.bls_pubkey);
     if (!pk) {
@@ -2591,7 +2556,6 @@ bool service_node_list::state_t::process_contribution_tx(
         const cryptonote::block& block,
         const cryptonote::transaction& tx,
         uint32_t index) {
-    ZoneScoped;
     uint64_t const block_height = block.get_height();
     const auto hf_version = block.major_version;
 
@@ -2874,7 +2838,6 @@ static bool verify_block_components(
         std::shared_ptr<const quorum> pulse_quorum,
         std::vector<std::shared_ptr<const quorum>>& alt_pulse_quorums,
         bool check_signatures) {
-    ZoneScoped;
     std::string_view block_type = alt_block ? "alt block"sv : "block"sv;
     uint64_t height = block.get_height();
     crypto::hash hash = cryptonote::get_block_hash(block);
@@ -3100,7 +3063,6 @@ void service_node_list::verify_block(
         cryptonote::checkpoint_t const* checkpoint,
         size_t active_node_count,
         bool hash_listed) const {
-    ZoneScoped;
     if (block.major_version < hf::hf9_service_nodes)
         return;
 
@@ -3180,7 +3142,6 @@ void service_node_list::verify_block(
     pulse::timings timings = {};
     uint64_t height = block.get_height();
     if (block.major_version >= hf::hf16_pulse) {
-        ZoneScopedN("Get pulse block timing info");
         uint64_t prev_timestamp = 0;
         if (alt_block) {
             cryptonote::block prev_block;
@@ -3287,7 +3248,6 @@ void service_node_list::block_add(
         cryptonote::checkpoint_t const* checkpoint,
         const std::optional<rescan_context>& rescan,
         bool hash_listed) {
-    ZoneScoped;
     block_add_result result = {};
 
     if (auto* sql_db = blockchain.maybe_rewards_db())
@@ -3361,7 +3321,6 @@ void service_node_list::block_add(
 
 static boost::random::mt19937_64 quorum_rng(
         hf hf_version, crypto::hash const& hash, quorum_type type) {
-    ZoneScoped;
     boost::random::mt19937_64 result;
     if (hf_version >= hf::hf16_pulse) {
         std::array<uint32_t, (sizeof(hash) / sizeof(uint32_t)) + 1> src = {
@@ -3389,7 +3348,6 @@ static std::vector<size_t> generate_shuffled_service_node_index_list(
         quorum_type type,
         size_t sublist_size = 0,
         size_t sublist_up_to = 0) {
-    ZoneScoped;
     std::vector<size_t> result(list_size);
     std::iota(result.begin(), result.end(), 0);
     auto rng = quorum_rng(hf_version, block_hash, type);
@@ -3458,8 +3416,6 @@ std::vector<crypto::hash> get_pulse_entropy_for_next_block(
         cryptonote::block const& top_block,
         uint8_t pulse_round,
         size_t active_snodes) {
-    ZoneScoped;
-
     // PULSE_QUORUM_ENTROPY_MIN_LAG defines the most recent block we are willing to use for pulse
     // entropy.  From there, we walk backwards over the previous blocks to have N distinct entropy
     // values, where N is our pulse quorum size.
@@ -3513,7 +3469,6 @@ std::vector<crypto::hash> get_pulse_entropy_for_next_block(
         crypto::hash const& top_hash,
         uint8_t pulse_round,
         size_t active_nodes) {
-    ZoneScoped;
     cryptonote::block top_block;
     if (!find_block_in_db(db, top_hash, top_block)) {
         log::error(
@@ -3587,7 +3542,6 @@ static service_nodes::quorum generate_pulse_quorum_with_candidates(
     // round.
     // - Divide the list in half, select validators from the first half of the list.
     // - Swap the chosen validator into the moving first half of the list.
-    TracyCZoneN(pick_pulse_candidates, "Pick pulse quorum members", true);
     auto running_it = pulse_candidates.begin();
     size_t const partition_index = (pulse_candidates.size() - 1) / 2;
 
@@ -3605,7 +3559,6 @@ static service_nodes::quorum generate_pulse_quorum_with_candidates(
             running_it++;
         }
     }
-    TracyCZoneEnd(pick_pulse_candidates);
 
     result.workers.push_back(block_producer);
     result.validators.reserve(num_validators);
@@ -3629,21 +3582,16 @@ service_nodes::quorum generate_pulse_quorum(
         std::vector<crypto::hash> const& pulse_entropy,
         uint8_t pulse_round,
         uint64_t block_height) {
-    ZoneScoped;
-    TracyCZoneN(gen_pulse_candidates, "Generate pulse candidates", true);
     std::vector<pubkey_and_sninfo> pulse_candidates;
     pulse_candidates.reserve(active_snode_list.size());
     for (auto& node : active_snode_list) {
         if (node.first != block_leader || pulse_round > 0)
             pulse_candidates.push_back(node);
     }
-    TracyCZoneEnd(gen_pulse_candidates);
 
     // NOTE: Sort ascending in height i.e. sort preferring the longest time since the validator was
     // in a Pulse quorum.
-    TracyCZoneN(sort_pulse_candidates, "Sort pulse candidates", true);
     std::sort(pulse_candidates.begin(), pulse_candidates.end(), pulse_candidates_sorter);
-    TracyCZoneEnd(sort_pulse_candidates);
 
     service_nodes::quorum result = generate_pulse_quorum_with_candidates(
             nettype,
@@ -3667,7 +3615,6 @@ static void generate_other_quorums(
         std::span<const crypto::public_key> decomm_snode_list,
         cryptonote::network_type nettype,
         hf hf_version) {
-    ZoneScoped;
     assert(state.block_hash);
 
     // The two quorums here have different selection criteria: the entire checkpoint quorum and the
@@ -3992,7 +3939,6 @@ block_add_result service_node_list::state_t::update_from_block(
         const std::vector<cryptonote::transaction>& txs,
         const service_node_keys* my_keys,
         const pulse_entropy_feeder* pulse_entropy_feed) {
-    ZoneScoped;
     log::trace(
             logcat,
             "Updating state_t{} from block for height {}",
@@ -4017,7 +3963,6 @@ block_add_result service_node_list::state_t::update_from_block(
     } pre_block_precomputed = {};
 
     {
-        ZoneScopedN("Pre-block precompute SNL data");
         pre_block_precomputed.pulse_candidates.reserve(service_nodes_infos.size());
 
         // NOTE: Block leader setup
@@ -4075,7 +4020,6 @@ block_add_result service_node_list::state_t::update_from_block(
 
         // NOTE: Generate pulse candidates
         if (hf_version >= hf::hf16_pulse) {
-            ZoneScopedN("Finalize pulse candidates");
             std::sort(
                     pre_block_precomputed.pulse_candidates.begin(),
                     pre_block_precomputed.pulse_candidates.end(),
@@ -4107,7 +4051,6 @@ block_add_result service_node_list::state_t::update_from_block(
     // Generate Pulse Quorum and winner before we make any changes to the state because changing the
     // height, processing state changes, and so on can affect the block leader and pulse quorums.
     //
-    TracyCZoneN(get_winner_and_gen_pulse_quorum, "Get winner and generate pulse quorum", true);
     crypto::public_key winner_pubkey = get_next_block_leader().key;
     if (hf_version >= hf::hf16_pulse) {
         auto pulse_q_size = PULSE_QUORUM_SIZE(hf_version, pre_block_precomputed.active_snode_size);
@@ -4160,19 +4103,15 @@ block_add_result service_node_list::state_t::update_from_block(
                 new_info.pulse_sorter.quorum_index = quorum_index;
             }
 
-            TracyCZoneN(alloc_quorum, "Shared pointer alloc quorum", true);
             quorums.pulse = std::make_shared<service_nodes::quorum>(std::move(pulse_quorum));
-            TracyCZoneEnd(alloc_quorum);
         }
     }
-    TracyCZoneEnd(get_winner_and_gen_pulse_quorum);
 
     ++height;
     block_hash = cryptonote::get_block_hash(block);
 
     // Remove incomplete oxen registrations at hf20, as oxen contributions are no
     // longer allowed at this point.  Contributions to these nodes will be unlocked.
-    TracyCZoneN(remove_incomplete_oxen_regs_at_hf20, "Remove incomplete Oxen regs at HF20", true);
     auto hf20_height = hard_fork_begins(nettype, hf::hf20_eth_transition);
     if (hf20_height && height == *hf20_height) {
         auto info_iter = service_nodes_infos.begin();
@@ -4192,7 +4131,6 @@ block_add_result service_node_list::state_t::update_from_block(
             info_iter++;
         }
     }
-    TracyCZoneEnd(remove_incomplete_oxen_regs_at_hf20);
 
     // On first block of hf21, do hf21 transition.
     // TODO: chaingen doesn't have a RewardsDB so it can't test this correctly.
@@ -4251,7 +4189,6 @@ block_add_result service_node_list::state_t::update_from_block(
     // Starting at hf21, blacklist represents permanent stakes converted to SESH
     // and do not get removed.
     //
-    TracyCZoneN(expire_blacklisted_key_images, "Expire blacklisted key images", true);
     if (hf_version >= hf::hf11_infinite_staking && hf_version < hf::hf21_eth) {
         for (auto entry = key_image_blacklist.begin(); entry != key_image_blacklist.end();) {
             if (height >= entry->unlock_height)
@@ -4260,12 +4197,10 @@ block_add_result service_node_list::state_t::update_from_block(
                 entry++;
         }
     }
-    TracyCZoneEnd(expire_blacklisted_key_images);
 
     //
     // Expire Nodes
     //
-    TracyCZoneN(expire_nodes, "Expire nodes", true);
     for (const crypto::public_key& pubkey : pre_block_precomputed.expired_nodes) {
         auto i = service_nodes_infos.find(pubkey);
         if (i == service_nodes_infos.end())
@@ -4283,13 +4218,10 @@ block_add_result service_node_list::state_t::update_from_block(
         need_swarm_update += i->second->is_active();
         erase_info(i, recently_removed_node::type_t::voluntary_exit);
     }
-    TracyCZoneEnd(expire_nodes);
 
     //
     // Advance the list to the next candidate for a reward
     //
-    TracyCZoneN(
-            advance_list_to_next_reward_candidate, "Advance list to next reward candidate", true);
     if (auto it = service_nodes_infos.find(winner_pubkey); it != service_nodes_infos.end()) {
         // set the winner as though it was re-registering at transaction index=UINT32_MAX for
         // this block
@@ -4297,13 +4229,11 @@ block_add_result service_node_list::state_t::update_from_block(
         info.last_reward_block_height = height;
         info.last_reward_transaction_index = UINT32_MAX;
     }
-    TracyCZoneEnd(advance_list_to_next_reward_candidate);
 
     // Process any votes to pending eth state changes (this has to be done before we process
     // transactions, because that might add new unconfirmed txes and make the vote index no longer
     // match up).
     if (hf_version >= feature::ETH_BLS) {
-        ZoneScopedN("Process pending ETH state changes");
         // Basic block validation (long before this) is responsible for ensuring this:
         assert(block.tx_eth_count <= block.tx_hashes.size());
 
@@ -4451,15 +4381,12 @@ block_add_result service_node_list::state_t::update_from_block(
     // registration in the block, then that'll seed the XPK map and make the `empty` check fail
     // hence failing to migrate over all the keys.
     //
-    TracyCZoneN(init_alt_pk_maps, "Init alt. public key maps", true);
     if (x25519_map.empty() && bls_map.empty())
         initialize_alt_pk_maps();
-    TracyCZoneEnd(init_alt_pk_maps);
 
     //
     // Process TXs in the Block
     //
-    TracyCZoneN(process_txs_in_block, "Process block TXs", true);
     cryptonote::txtype max_tx_type = cryptonote::transaction::get_max_type_for_hf(hf_version);
     cryptonote::txtype staking_tx_type = (max_tx_type < cryptonote::txtype::stake)
                                                ? cryptonote::txtype::standard
@@ -4497,7 +4424,6 @@ block_add_result service_node_list::state_t::update_from_block(
             case txtype::_count: break;
         }
     }
-    TracyCZoneEnd(process_txs_in_block);
 
     // NOTE: Calculate both lists in one loop
     result.payable_nodes_hf19_onwards.reserve(pre_block_precomputed.payable_node_count);
@@ -4505,7 +4431,6 @@ block_add_result service_node_list::state_t::update_from_block(
     std::vector<service_node_pubkey_info> post_block_active_snode_list = {};
     std::vector<crypto::public_key> post_block_decomm_snode_list = {};
     {
-        ZoneScopedN("Post-block calc active/decomm SN list");
         post_block_active_snode_list.reserve(service_nodes_infos.size());
         for (auto it : service_nodes_infos) {
             const service_node_info* info = it.second.get();
@@ -4532,7 +4457,6 @@ block_add_result service_node_list::state_t::update_from_block(
     }
 
     if (need_swarm_update) {
-        ZoneScopedN("Swarm update");
         crypto::hash const block_hash = cryptonote::get_block_hash(block);
         uint64_t seed = 0;
         std::memcpy(&seed, block_hash.data(), sizeof(seed));
@@ -4636,14 +4560,12 @@ std::span<const crypto::hash> pulse_entropy_feeder::get_round0_entropy(size_t qu
 
 block_add_result service_node_list::process_block(
         const cryptonote::block& block, const std::vector<cryptonote::transaction>& txs) {
-    ZoneScoped;
     block_add_result result = {};
     auto hf_version = block.major_version;
     if (hf_version < hf::hf9_service_nodes)
         return result;
 
     // NOTE: Store the state into the recent history
-    TracyCZoneN(store_state_into_recent, "Store recent state history", true);
     {
         // NOTE: The copy kept in history leaves out the x25519/BLS lookup maps, which only the
         // current state needs (and which get rebuilt if a historical state ever becomes current).
@@ -4653,13 +4575,11 @@ block_add_result service_node_list::process_block(
         m_state.x25519_map = std::move(x25519_map);
         m_state.bls_map = std::move(bls_map);
     }
-    TracyCZoneEnd(store_state_into_recent);
 
     // NOTE: Store the state into the archive if necessary (which a node keeping a limited history
     // doesn't keep: it couldn't replay the blocks from an archived state outside that history)
     const auto& netconf = get_config(blockchain.nettype());
     if (!blockchain.db().history()) {
-        ZoneScopedN("Store state into archive");
         // NOTE: To verify the validity of the SNL at a given height, you need the previous N blocks
         // worth of quorum data.
         //
@@ -4738,7 +4658,6 @@ block_add_result service_node_list::process_block(
     // is above the state just added, which is kept regardless.
     const uint64_t cull_recent_height = min_recent_height(blockchain.nettype(), m_state.height);
     {
-        ZoneScopedN("Cull recent history");
         state_set& set = m_transient->state_history;
         const uint64_t restore_from =
                 oldest_recent_restore_height(blockchain.nettype(), m_state.height);
@@ -4772,14 +4691,12 @@ block_add_result service_node_list::process_block(
     if (uint64_t cull_height = archive_cull_height(netconf, m_state.height, m_store_quorum_history);
         m_state.height > 0 &&
         cull_height != archive_cull_height(netconf, m_state.height - 1, m_store_quorum_history)) {
-        ZoneScopedN("Cull archive history");
         cryptonote::db_wtxn_guard txn_guard{blockchain.db()};
         blockchain.db().delete_service_node_archives(0, cull_height);
     }
 
     // NOTE: Cull alt-chain state history
     {
-        ZoneScopedN("Cull alt-chain state history");
         std::unordered_map<crypto::hash, state_t>& map = m_transient->alt_state;
         while (map.size() && map.begin()->second.height < cull_recent_height)
             map.erase(map.begin());
@@ -4803,7 +4720,6 @@ block_add_result service_node_list::process_block(
 }
 
 void service_node_list::blockchain_detached(uint64_t height) {
-    ZoneScoped;
     std::lock_guard lock(m_sn_mutex);
 
     // NOTE: A SNL detach aims to detach to the requested 'height'. For
@@ -4963,7 +4879,6 @@ bool service_node_list::load_restorable_state(uint64_t height) {
 }
 
 std::optional<uint64_t> service_node_list::restore_stored_state(uint64_t height) {
-    ZoneScoped;
     std::lock_guard lock(m_sn_mutex);
     const uint64_t prev_height = m_state.height;
     if (!load_restorable_state(height))
@@ -5007,8 +4922,6 @@ bool service_node_list::can_detach_to(uint64_t height) const {
 }
 
 service_nodes::payout service_node_list::state_t::get_next_block_leader() const {
-    ZoneScoped;
-
     // TODO: This function should calculate all the metadata we need for the
     // next update. It should merge the walk of the SN list at the start of
     // `update_from_block` and compute that data upfront and also cache it as we
@@ -5201,7 +5114,6 @@ static void verify_coinbase_tx_output(
 }
 
 void service_node_list::validate_miner_tx(const cryptonote::miner_tx_info& info) const {
-    ZoneScoped;
     const auto& block = info.block;
     const auto& reward_parts = info.reward_parts;
     const auto& batched_sn_payments = info.batched_sn_payments;
@@ -5538,7 +5450,6 @@ void service_node_list::validate_miner_tx(const cryptonote::miner_tx_info& info)
 }
 
 void service_node_list::alt_block_add(const cryptonote::block_add_info& info) {
-    ZoneScoped;
     // NOTE: The premise is to search the main list and the alternative list for
     // the parent of the block we just received, generate the new Service Node
     // state with this alt-block and verify that the block passes all
@@ -5615,7 +5526,6 @@ void service_node_list::alt_block_add(const cryptonote::block_add_info& info) {
 template <typename Archive>
 static void serialize_service_node_infos_directly(
         Archive& ar, std::string_view key, service_nodes_infos_t& sn_infos) {
-    ZoneScoped;
     if constexpr (Archive::is_serializer)
         ar.tag(key);
 
@@ -5677,7 +5587,6 @@ enum state_version {
 // and an empty string is returned.
 template <typename Archive>
 static std::string serialize_snl_directly(Archive& ar, service_node_list::state_t& state) {
-    ZoneScoped;
     uint32_t version = state_version_v1_track_stakes;
     field_varint(ar, "version", version);
     field_varint(ar, "height", state.height);
@@ -5900,7 +5809,6 @@ uint64_t service_node_list::kept_history_window() const {
 }
 
 void service_node_list::store_state_snapshot() {
-    ZoneScoped;
     std::lock_guard lock{m_sn_mutex};
     auto& db = blockchain.db();
     const auto& netconf = get_config(blockchain.nettype());
@@ -5968,7 +5876,6 @@ void service_node_list::store_state_snapshot() {
 }
 
 bool service_node_list::store(uint64_t state_height) {
-    ZoneScoped;
     if (!blockchain.has_db())
         return false;  // Haven't been initialized yet
 
@@ -6023,12 +5930,10 @@ bool service_node_list::store(uint64_t state_height) {
 
     // NOTE: Store blobs to DB
     {
-        ZoneScopedN("Store blobs to DB");
         auto& db = blockchain.db();
         cryptonote::db_wtxn_guard txn_guard{db};
 
         {
-            TracyCZoneN(serialize_step, "Serialize and compress history array of blobs", true);
             serialization::binary_string_archiver ar;
             // The blob format has a list of stored quorums; those are archive rows instead (see
             // process_block), so it is written empty.
@@ -6038,7 +5943,6 @@ bool service_node_list::store(uint64_t state_height) {
                     SHORT_TERM_STATE_COMPRESS_LEVEL,
                     MAGIC_COMPRESSED_BLOB_PREFIX);
 
-            TracyCZoneEnd(serialize_step);
             db.set_service_node_data(db_blob, /*long_term = */ false);
             log::debug(logcat, "SNL store, finished storing short term state");
         }
@@ -6657,12 +6561,10 @@ service_node_list::state_t::state_t(service_node_list& snl, state_serialized&& s
         recently_removed_nodes{std::move(state.recently_removed_nodes)},
         staking_requirement{state.staking_requirement},
         sn_list{&snl} {
-    ZoneScoped;
     if (state.version == state_serialized::version_t::version_0)
         block_hash = sn_list->blockchain.get_block_id_by_height(height);
 
     for (auto& pubkey_info : state.infos) {
-        ZoneScopedN("Load SN into SNL");
         using version_t = service_node_info::version_t;
         auto& info = const_cast<service_node_info&>(*pubkey_info.info);
         if (info.version < version_t::v1_add_registration_hf_version) {
@@ -6716,7 +6618,6 @@ void service_node_list::state_t::initialize_alt_pk_maps() {
     // Compute the x25519 -> pubkey mappings for this state for post-merged-pubkey hardforks.
     // (Before that the primary and Ed keys might differ, and we need the Ed key to get the correct
     // X key, which only happens once we get a proof).
-    ZoneScoped;
     assert(x25519_map.empty());
     if (!sn_list ||
         !cryptonote::is_hard_fork_at_least(sn_list->blockchain.nettype(), feature::ETH_BLS, height))
@@ -6748,7 +6649,6 @@ void service_node_list::state_t::insert_info(
 
 service_nodes_infos_t::iterator service_node_list::state_t::erase_info(
         const service_nodes_infos_t::iterator& it, recently_removed_node::type_t exit_type) {
-    ZoneScoped;
     const auto& snpk = it->first;
 
     cryptonote::network_type nettype =
@@ -6841,7 +6741,6 @@ static try_load_blobs_result try_load_as_old_style_blobs(
     // roll-back but this is not considered fatal. It will have to recompute the rollback by jumping
     // back and processing blocks forward).
     if (db.get_service_node_data(blob, true /*long_term*/)) {
-        ZoneScopedN("Load long term SNL blob");
         result.bytes_loaded += blob.size();
         try {
             data_for_serialization data_in = {};
@@ -6889,7 +6788,6 @@ static try_load_blobs_result try_load_as_old_style_blobs(
 
     assert(data_in.states.size());
     if (data_in.states.size()) {
-        ZoneScopedN("Deserialize SNL states");
         if (data_in.states.back().only_stored_quorums) {
             log::warning(logcat, "Unexpected last serialized state only has quorums loaded");
             return result;
@@ -7099,7 +6997,6 @@ static try_load_blobs_result try_load_from_db_states(
 }
 
 bool service_node_list::load(const uint64_t current_height) {
-    ZoneScoped;
     log::info(logcat, "service_node_list::load()");
     reset(false);
     if (!blockchain.has_db()) {
@@ -7238,7 +7135,6 @@ void service_node_list::cleanup_zombies_from_state() {
 }
 
 void service_node_list::reset(bool delete_db_entry) {
-    ZoneScoped;
     m_transient = std::make_unique<service_node_list_transient_storage>();
     m_state = state_t{this};
     m_state.height = hard_fork_begins(blockchain.nettype(), hf::hf9_service_nodes).value_or(1) - 1;

@@ -1120,7 +1120,6 @@ RewardsDB::wallet_info RewardsDB::make_wallet_info(
 
 void RewardsDB::add_sn_rewards(
         hf hf_version, const block_payments& payments, bool rewards_payment) {
-    ZoneScoped;
     log::trace(logcat, "RewardsDB::{}", __func__);
 
     const auto& netconf = get_config(nettype);
@@ -1152,7 +1151,6 @@ void RewardsDB::add_sn_rewards(
 }
 
 std::vector<batch_sn_payment> RewardsDB::get_sn_payments(uint64_t block_height) const {
-    ZoneScoped;
     log::trace(logcat, "RewardsDB::{}", __func__);
 
     // <= here because we might have crap in the db that we don't clear until we actually add
@@ -1288,7 +1286,6 @@ RewardsDB::wallet_info RewardsDB::pending_accrued_rewards(
 
 std::vector<std::pair<rewards_address, RewardsDB::wallet_info>> RewardsDB::get_all_accrued_rewards()
         const {
-    ZoneScoped;
     log::trace(logcat, "RewardsDB::{}", __func__);
 
     std::vector<std::pair<rewards_address, wallet_info>> result;
@@ -1309,8 +1306,6 @@ void RewardsDB::add_rewards(
         reward_money distribution_amount,
         const service_nodes::service_node_info& sn_info,
         block_payments& payments) const {
-    ZoneScoped;
-
     uint64_t milli_amount;
     if (auto opt_amt = distribution_amount.to_intermediate())
         milli_amount = *opt_amt;
@@ -1379,7 +1374,6 @@ void RewardsDB::reward_handler(
         const block& block,
         const service_nodes::service_node_list::state_t& sn_state,
         const service_nodes::block_add_result& block_add) {
-    ZoneScoped;
     assert(block.major_version >= hf::hf19_reward_batching);
 
     // From here on we calculate everything in milli-atomic OXEN/SESH (i.e. thousanths of an atomic
@@ -1457,7 +1451,6 @@ void RewardsDB::reward_handler(
 }
 
 block_payments RewardsDB::get_delayed_payments() const {
-    ZoneScoped;
     block_payments result;
     std::shared_lock lock{mutex};
     for (const auto& d : delayed)
@@ -1467,7 +1460,6 @@ block_payments RewardsDB::get_delayed_payments() const {
 }
 
 block_payments RewardsDB::get_delayed_payments(const eth::address& addr) const {
-    ZoneScoped;
     block_payments result;
     std::shared_lock lock{mutex};
     for (const auto& d : delayed)
@@ -1577,7 +1569,6 @@ bool RewardsDB::add_block(
         const service_nodes::block_add_result& block_add,
         const std::optional<service_nodes::rescan_context>& rescan,
         SQLite::Transaction* active_tx) {
-    ZoneScoped;
     auto block_height = block.get_height();
     log::trace(logcat, "RewardsDB::{} called on height: {}", __func__, block_height);
 
@@ -1710,7 +1701,6 @@ void RewardsDB::publish_block(
 
 void RewardsDB::add_delayed_payments(
         std::span<const service_nodes::delayed_stake> stakes, uint64_t at_height) {
-    ZoneScoped;
     if (stakes.empty())
         return;
     if (!pending)
@@ -1774,7 +1764,6 @@ bool RewardsDB::wants_snapshot(
 }
 
 void RewardsDB::write_snapshot(Connection& conn, uint64_t h) {
-    ZoneScoped;
     conn.prepared_exec("DELETE FROM rewards_snapshot_heights WHERE height = ?", as_i64(h));
     conn.prepared_exec("INSERT INTO rewards_snapshot_heights (height) VALUES (?)", as_i64(h));
     for (const auto& [addr, row] : history.snapshot_rows(h))
@@ -1817,7 +1806,6 @@ bool RewardsDB::validate_batch_payment(
         const std::vector<batch_sn_payment>& calculated_payments_from_batching_db,
         uint64_t block_height,
         const std::optional<service_nodes::rescan_context>& rescan) {
-    ZoneScoped;
     log::trace(logcat, "RewardsDB::{}", __func__);
 
     std::span<const batch_sn_payment> payments = calculated_payments_from_batching_db;
@@ -1877,7 +1865,6 @@ bool RewardsDB::validate_batch_payment(
 
 bool RewardsDB::save_payments(
         uint64_t block_height, std::span<const batch_sn_payment> paid_amounts) {
-    ZoneScoped;
     log::trace(logcat, "RewardsDB::{}", __func__);
 
     for (const auto& payment : paid_amounts) {

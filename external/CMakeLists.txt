@@ -117,12 +117,6 @@ oxen_install_library(SQLiteCpp)
 oxen_install_library(session_secure_buffer)
 oxen_install_library(session_sqlite)
 
-add_subdirectory(Catch2)
-
-if(BUILD_PYBIND)
-  add_subdirectory(pybind11 EXCLUDE_FROM_ALL)
-endif()
-
 
 set(JSON_BuildTests OFF CACHE INTERNAL "")
 set(JSON_MultipleHeaders ON CACHE BOOL "") # Allows multi-header nlohmann use
@@ -170,9 +164,3 @@ set(ethyl_ENABLE_CRYPTO_LIBRARY FALSE CACHE BOOL "" FORCE)
 set(ethyl_ENABLE_SIGNER FALSE CACHE BOOL "" FORCE)
 add_subdirectory(ethyl EXCLUDE_FROM_ALL)
 oxen_install_library(ethyl)
-
-
-option(TRACY_ENABLE "Enable the profiler markers to be captured and displayable with the Tracy Profiler" OFF)
-if (TRACY_ENABLE)
-    add_subdirectory(tracy)
-endif()

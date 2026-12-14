@@ -111,12 +111,6 @@ class simple_wallet : public tools::i_wallet2_callback {
             const cryptonote::account_public_address& address,
             const std::optional<crypto::secret_key>& spendkey,
             const crypto::secret_key& viewkey);
-    std::optional<crypto::cleared_string> new_wallet(
-            const boost::program_options::variables_map& vm,
-            const crypto::cleared_string& multisig_keys,
-            const std::string& old_language);
-    std::optional<crypto::cleared_string> new_device_wallet(
-            const boost::program_options::variables_map& vm);
     std::optional<crypto::cleared_string> open_wallet(
             const boost::program_options::variables_map& vm);
     bool close_wallet();
@@ -171,7 +165,6 @@ class simple_wallet : public tools::i_wallet2_callback {
     bool set_track_uses(const std::vector<std::string>& args = std::vector<std::string>());
     bool set_inactivity_lock_timeout(
             const std::vector<std::string>& args = std::vector<std::string>());
-    bool set_device_name(const std::vector<std::string>& args = std::vector<std::string>());
     bool help(const std::vector<std::string>& args = std::vector<std::string>());
     bool start_mining(const std::vector<std::string>& args);
     bool stop_mining(const std::vector<std::string>& args);
@@ -189,7 +182,6 @@ class simple_wallet : public tools::i_wallet2_callback {
     // if lock_time_in_blocks is specified, only for displaying to the user, the height at which the
     // transfer will unlock
     bool confirm_and_send_tx(
-            std::vector<cryptonote::address_parse_info> const& dests,
             std::vector<tools::wallet2::pending_tx>& ptx_vector,
             bool blink,
             uint64_t lock_time_in_blocks = 0,
@@ -217,7 +209,6 @@ class simple_wallet : public tools::i_wallet2_callback {
     bool sweep_main_internal(
             sweep_type_t sweep_type,
             std::vector<tools::wallet2::pending_tx>& ptx_vector,
-            cryptonote::address_parse_info const& dest,
             bool blink);
     bool sweep_main(
             uint32_t account,
@@ -275,24 +266,12 @@ class simple_wallet : public tools::i_wallet2_callback {
     bool verify_value(const std::vector<std::string>& args);
     bool export_key_images(const std::vector<std::string>& args);
     bool import_key_images(const std::vector<std::string>& args);
-    bool hw_key_images_sync(const std::vector<std::string>& args);
-    bool hw_reconnect(const std::vector<std::string>& args);
     bool export_outputs(const std::vector<std::string>& args);
     bool import_outputs(const std::vector<std::string>& args);
     bool show_transfer(const std::vector<std::string>& args);
     bool change_password(const std::vector<std::string>& args);
     bool payment_id(const std::vector<std::string>& args);
     bool print_fee_info(const std::vector<std::string>& args);
-    bool prepare_multisig(const std::vector<std::string>& args);
-    bool make_multisig(const std::vector<std::string>& args);
-    bool finalize_multisig(const std::vector<std::string>& args);
-    bool exchange_multisig_keys(const std::vector<std::string>& args);
-    bool export_multisig(const std::vector<std::string>& args);
-    bool import_multisig(const std::vector<std::string>& args);
-    bool accept_loaded_tx(const tools::wallet2::multisig_tx_set& txs);
-    bool sign_multisig(const std::vector<std::string>& args);
-    bool submit_multisig(const std::vector<std::string>& args);
-    bool export_raw_multisig(const std::vector<std::string>& args);
     bool print_ring(const std::vector<std::string>& args);
     bool set_ring(const std::vector<std::string>& args);
     bool unset_ring(const std::vector<std::string>& args);
@@ -318,11 +297,6 @@ class simple_wallet : public tools::i_wallet2_callback {
             uint64_t bc_height,
             uint64_t staking_requirement);
 
-    bool cold_sign_tx(
-            const std::vector<tools::wallet2::pending_tx>& ptx_vector,
-            tools::wallet2::signed_tx_set& exported_txs,
-            std::vector<cryptonote::address_parse_info> const& dsts_info,
-            std::function<bool(const tools::wallet2::signed_tx_set&)> accept_func);
     uint64_t get_daemon_blockchain_height(std::string& err);
     bool try_connect_to_daemon(bool silent = false, rpc::version_t* version = nullptr);
     bool ask_wallet_create_if_needed();
@@ -338,9 +312,7 @@ class simple_wallet : public tools::i_wallet2_callback {
             bool verbose);
     std::string get_prompt() const;
     bool print_seed(bool encrypted);
-    void key_images_sync_intern();
-    void on_refresh_finished(
-            uint64_t start_height, uint64_t fetched_blocks, bool is_init, bool received_money);
+    void on_refresh_finished();
     std::pair<std::string, std::string> show_outputs_line(
             const std::vector<uint64_t>& heights,
             uint64_t blockchain_height,
@@ -407,9 +379,6 @@ class simple_wallet : public tools::i_wallet2_callback {
     virtual void on_skip_transaction(
             uint64_t height, const crypto::hash& txid, const cryptonote::transaction& tx);
     virtual std::optional<crypto::cleared_string> on_get_password(const char* reason);
-    virtual void on_device_button_request(uint64_t code);
-    virtual std::optional<crypto::cleared_string> on_device_pin_request();
-    virtual std::optional<crypto::cleared_string> on_device_passphrase_request(bool& on_device);
     //----------------------------------------------------------
 
     friend class refresh_progress_reporter_t;
@@ -437,11 +406,9 @@ class simple_wallet : public tools::i_wallet2_callback {
   private:
     fs::path m_wallet_file;
     fs::path m_generate_new;
-    fs::path m_generate_from_device;
     fs::path m_generate_from_view_key;
     fs::path m_generate_from_spend_key;
     fs::path m_generate_from_keys;
-    fs::path m_generate_from_multisig_keys;
     fs::path m_generate_from_json;
     std::string m_mnemonic_language;
     std::string m_subaddress_lookahead;
@@ -451,7 +418,6 @@ class simple_wallet : public tools::i_wallet2_callback {
 
     crypto::secret_key m_recovery_key{};  // recovery key (used as random for wallet gen)
     bool m_restore_deterministic_wallet;  // recover flag
-    bool m_restore_multisig_wallet;       // recover flag
     bool m_non_deterministic;             // old 2-random generation
     bool m_allow_mismatched_daemon_version;
     bool m_restoring;           // are we restoring, by whatever method?

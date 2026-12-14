@@ -41,7 +41,6 @@
 #include "tx_validation.h"
 #include "v2_tests.h"
 #include "rct.h"
-#include "multisig.h"
 #include "bulletproofs.h"
 /************************************************************************/
 /*                                                                      */

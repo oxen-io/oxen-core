@@ -1,0 +1,31 @@
+# This file says which submodules CI's clone step fetches; the format is described in clone/README.md
+# in session-docker-ci.  Patterns work as they do in .gitignore.  Skipping a submodule also skips
+# everything under it, and a submodule added upstream is fetched until it is listed here.
+submodules:
+  # The submodules listed here are not configured by any CI build.
+  skip:
+    # Only our own tests are built, with external/googletest, and none of our dependencies' tests.
+    - Catch2
+    - /external/libquic/tests/CLI11
+    - /external/rapidjson/thirdparty/gtest
+    - /external/session-sqlite/SQLiteCpp/googletest
+    # CI does no iOS builds.
+    - ios-cmake
+    # We build only uSockets' C sources, without SSL, and uWebSockets' headers without libdeflate.
+    - /external/uWebSockets/fuzzing/*
+    - /external/uWebSockets/h1spec
+    - /external/uWebSockets/libdeflate
+    - /external/uWebSockets/uSockets/boringssl
+    - /external/uWebSockets/uSockets/lsquic
+    # libquic, oxen-mq and ethyl use the oxenc::oxenc and oxen::logging targets we have already
+    # created, so they never configure their own copies.  ethyl still includes its oxen-logging's
+    # load.cmake, though, which returns early without needing fmt or spdlog.
+    - /external/libquic/external/oxen-encoding
+    - /external/libquic/external/oxen-logging
+    - /external/oxen-mq/oxen-encoding
+    - /external/oxen-mq/oxen-logging
+    - /external/ethyl/external/oxen-encoding
+    - /external/ethyl/external/oxen-logging/fmt
+    - /external/ethyl/external/oxen-logging/spdlog
+    # ethyl's signer is turned off, and it is the only user of secp256k1.
+    - /external/ethyl/external/secp256k1

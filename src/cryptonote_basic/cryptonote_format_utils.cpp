@@ -40,7 +40,6 @@
 #include <limits>
 #include <variant>
 
-#include "common/tracy_shim.h"
 #include "crypto/cleared_string.h"
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
@@ -67,29 +66,6 @@ using namespace crypto;
 
 namespace cryptonote {
 static auto logcat = log::Cat("cn");
-
-static inline unsigned char* operator&(ec_point& point) {
-    return &reinterpret_cast<unsigned char&>(point);
-}
-static inline const unsigned char* operator&(const ec_point& point) {
-    return &reinterpret_cast<const unsigned char&>(point);
-}
-
-// a copy of rct::addKeys, since we can't link to libringct to avoid circular dependencies
-static void add_public_key(
-        crypto::public_key& AB, const crypto::public_key& A, const crypto::public_key& B) {
-    ge_p3 B2, A2;
-    CHECK_AND_ASSERT_THROW_MES_L1(
-            ge_frombytes_vartime(&B2, &B) == 0, "ge_frombytes_vartime failed at {}", __LINE__);
-    CHECK_AND_ASSERT_THROW_MES_L1(
-            ge_frombytes_vartime(&A2, &A) == 0, "ge_frombytes_vartime failed at {}", __LINE__);
-    ge_cached tmp2;
-    ge_p3_to_cached(&tmp2, &B2);
-    ge_p1p1 tmp3;
-    ge_add(&tmp3, &A2, &tmp2);
-    ge_p1p1_to_p3(&A2, &tmp3);
-    ge_p3_tobytes(&AB, &A2);
-}
 
 uint64_t get_transaction_weight_clawback(const transaction& tx, size_t n_padded_outputs) {
     const uint64_t bp_base = 368;
@@ -354,19 +330,6 @@ bool generate_key_image_helper_precomp(
         keypair& in_ephemeral,
         crypto::key_image& ki,
         hw::device& hwdev) {
-    // This tries to compute the key image using a hardware device, if this succeeds return
-    // immediately, otherwise continue
-    if (hwdev.compute_key_image(
-                ack,
-                out_key,
-                recv_derivation,
-                real_output_index,
-                received_index,
-                in_ephemeral,
-                ki)) {
-        return true;
-    }
-
     if (!ack.m_spend_secret_key) {
         // for watch-only wallet, simply copy the known output pubkey
         in_ephemeral.pub = out_key;
@@ -393,34 +356,10 @@ bool generate_key_image_helper_precomp(
 
         in_ephemeral.sec = scalar_step2;
 
-        if (ack.m_multisig_keys.empty()) {
-            // when not in multisig, we know the full spend secret key, so the output pubkey can be
-            // obtained by scalarmultBase
-            if (!hwdev.secret_key_to_public_key(in_ephemeral.sec, in_ephemeral.pub)) {
-                log::error(logcat, "Failed to derive public key");
-                return false;
-            }
-        } else {
-            // when in multisig, we only know the partial spend secret key. but we do know the full
-            // spend public key, so the output pubkey can be obtained by using the standard CN key
-            // derivation
-            if (!hwdev.derive_public_key(
-                        recv_derivation,
-                        real_output_index,
-                        ack.m_account_address.m_spend_public_key,
-                        in_ephemeral.pub)) {
-                log::error(logcat, "Failed to derive public key");
-                return false;
-            }
-            // and don't forget to add the contribution from the subaddress part
-            if (!received_index.is_zero()) {
-                crypto::public_key subaddr_pk;
-                if (!hwdev.secret_key_to_public_key(subaddr_sk, subaddr_pk)) {
-                    log::error(logcat, "Failed to derive public key");
-                    return false;
-                }
-                add_public_key(in_ephemeral.pub, in_ephemeral.pub, subaddr_pk);
-            }
+        // we know the full spend secret key, so the output pubkey can be obtained by scalarmultBase
+        if (!hwdev.secret_key_to_public_key(in_ephemeral.sec, in_ephemeral.pub)) {
+            log::error(logcat, "Failed to derive public key");
+            return false;
         }
 
         if (in_ephemeral.pub != out_key) {
@@ -625,7 +564,6 @@ uint64_t get_tx_miner_fee(const transaction& tx, bool burning_enabled) {
 //---------------------------------------------------------------
 [[nodiscard]] bool parse_tx_extra(
         const std::vector<uint8_t>& tx_extra, std::vector<tx_extra_field>& tx_extra_fields) {
-    ZoneScoped;
     tx_extra_fields.clear();
 
     if (tx_extra.empty())
@@ -777,7 +715,6 @@ void add_service_node_pubkey_to_tx_extra(
 //---------------------------------------------------------------
 bool get_service_node_pubkey_from_tx_extra(
         const std::vector<uint8_t>& tx_extra, crypto::public_key& pubkey) {
-    ZoneScoped;
     tx_extra_service_node_pubkey pk;
     if (!get_field_from_tx_extra(tx_extra, pk))
         return false;
@@ -792,7 +729,6 @@ void add_service_node_contributor_to_tx_extra(
 //---------------------------------------------------------------
 bool get_tx_secret_key_from_tx_extra(
         const std::vector<uint8_t>& tx_extra, crypto::secret_key& key) {
-    ZoneScoped;
     tx_extra_tx_secret_key seckey;
     if (!get_field_from_tx_extra(tx_extra, seckey))
         return false;
@@ -827,7 +763,6 @@ bool add_tx_key_image_unlock_to_tx_extra(
 //---------------------------------------------------------------
 bool get_service_node_contributor_from_tx_extra(
         const std::vector<uint8_t>& tx_extra, cryptonote::account_public_address& address) {
-    ZoneScoped;
     tx_extra_service_node_contributor contributor;
     if (!get_field_from_tx_extra(tx_extra, contributor))
         return false;

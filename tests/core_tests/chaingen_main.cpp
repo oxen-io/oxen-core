@@ -230,17 +230,6 @@ try {
     GENERATE_AND_PLAY(gen_double_spend_in_alt_chain_in_different_blocks);
     GENERATE_AND_PLAY(gen_double_spend_failed_reorg_hooks);
 
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_23_1__no_threshold);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_45_5_23_no_threshold);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_22_1__no_threshold);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_33_1__no_threshold);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_33_1_2_no_threshold);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_33_1_3_no_threshold);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_24_1_no_signers);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_25_1_no_signers);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_48_1_no_signers);
-    GENERATE_AND_PLAY(gen_multisig_tx_invalid_48_1_23_no_threshold);
-
     GENERATE_AND_PLAY(gen_bp_tx_valid_1_old);
     GENERATE_AND_PLAY(gen_bp_tx_invalid_1_new);
     GENERATE_AND_PLAY(gen_bp_tx_valid_2);
@@ -304,25 +293,6 @@ try {
       // generating some funds and attempting to spend them immediately instead
       // of the minutia of the monero framework.
       GENERATE_AND_PLAY(gen_rct_tx_uses_output_too_early);
-
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_22_1_2);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_22_1_2_many_inputs);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_22_2_1);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_33_1_23);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_33_3_21);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_23_1_2);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_23_1_3);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_23_2_1);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_23_2_3);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_45_1_234);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_45_4_135_many_inputs);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_89_3_1245789);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_24_1_2);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_24_1_2_many_inputs);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_25_1_2);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_25_1_2_many_inputs);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_48_1_234);
-      GENERATE_AND_PLAY(gen_multisig_tx_valid_48_1_234_many_inputs);
 #endif
 
     if (!list_tests && failed_tests.empty())

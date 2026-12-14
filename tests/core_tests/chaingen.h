@@ -1057,19 +1057,6 @@ inline bool do_replay_file(const std::string& filename)
     cryptonote::account_base account; \
     account.generate();
 
-#define GENERATE_MULTISIG_ACCOUNT(account, threshold, total) \
-    if (threshold < 2 || threshold > total) { \
-      oxen::log::error(logcat, "Invalid multisig scheme"); \
-      return false; \
-    } \
-    std::vector<cryptonote::account_base> account(total); \
-    do \
-    { \
-      for (size_t msidx = 0; msidx < total; ++msidx) \
-        account[msidx].generate(); \
-      make_multisig_accounts(account, threshold); \
-    } while(0)
-
 #define MAKE_ACCOUNT(VEC_EVENTS, account) \
   cryptonote::account_base account; \
   account.generate(); \

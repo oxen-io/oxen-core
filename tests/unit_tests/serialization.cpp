@@ -585,7 +585,7 @@ TEST(serialization, serializes_ringct)
   destinations.push_back(Pk);
 
   const rct::RCTConfig rct_config_clsag{ rct::RangeProofType::PaddedBulletproof, 3 };
-  auto s0 = rct::genRctSimple(rct::zero(), sc, pc, destinations, inamounts, amounts, amount_keys, NULL, NULL, 0, 3, rct_config_clsag, hw::get_device("default"));
+  auto s0 = rct::genRctSimple(rct::zero(), sc, pc, destinations, inamounts, amounts, amount_keys, 0, 3, rct_config_clsag, hw::get_device("default"));
 
   ASSERT_FALSE(s0.p.CLSAGs.empty());
   ASSERT_TRUE(s0.p.MGs.empty());
@@ -635,7 +635,7 @@ TEST(serialization, transaction_reparse_resets_state)
     transfer.output_unlock_times.push_back(0);
   }
   transfer.rct_signatures = rct::genRctSimple(
-      rct::zero(), sc, pc, destinations, inamounts, amounts, amount_keys, nullptr, nullptr, 0,
+      rct::zero(), sc, pc, destinations, inamounts, amounts, amount_keys, 0,
       mixin, {rct::RangeProofType::PaddedBulletproof, 3}, hw::get_device("default"));
   const auto transfer_blob = tx_to_blob(transfer);
 

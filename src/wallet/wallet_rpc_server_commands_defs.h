@@ -121,8 +121,6 @@ struct GET_BALANCE : RPC_COMMAND {
                                     // batching database for this currently opened wallet
         uint64_t accrued_balance_next_payout;  // Height that the accrued service node rewards will
                                                // be paid out
-        bool multisig_import_needed;  // True if importing multisig data is needed for returning a
-                                      // correct balance.
         std::vector<per_subaddress_info>
                 per_subaddress;     // Balance information for each subaddress in an account.
         uint64_t blocks_to_unlock;  // The number of blocks remaining for the balance to unlock
@@ -410,8 +408,6 @@ struct TRANSFER : RESTRICTED {
         std::string tx_blob;  // Raw transaction represented as hex string, if get_tx_hex is true.
         std::string tx_metadata;     // Set of transaction metadata needed to relay this transfer
                                      // later, if get_tx_metadata is true.
-        std::string multisig_txset;  // Set of multisig transactions in the process of being signed
-                                     // (empty for non-multisig).
         std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
@@ -460,9 +456,7 @@ struct TRANSFER_SPLIT : RESTRICTED {
         std::list<std::string> tx_blob_list;      // The tx as hex string for every transaction.
         std::list<std::string> tx_metadata_list;  // List of transaction metadata needed to relay
                                                   // the transactions later.
-        std::string multisig_txset;  // The set of signing keys used in a multisig transaction
-                                     // (empty for non-multisig).
-        std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
+        std::string unsigned_txset;               // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
     };
@@ -499,8 +493,6 @@ struct DESCRIBE_TRANSFER : RESTRICTED {
     struct request {
         std::string unsigned_txset;  // Set of unsigned tx returned by "transfer" or
                                      // "transfer_split" methods.
-        std::string multisig_txset;  // Set of unsigned multisig txes returned by "transfer" or
-                                     // "transfer_split" methods
 
         void serialize(levin_kv::archive& ar);
     };
@@ -586,9 +578,7 @@ struct SWEEP_DUST : RESTRICTED {
         std::list<std::string> tx_blob_list;      // The tx as hex string for every transaction.
         std::list<std::string> tx_metadata_list;  // List of transaction metadata needed to relay
                                                   // the transactions later.
-        std::string multisig_txset;  // The set of signing keys used in a multisig transaction
-                                     // (empty for non-multisig).
-        std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
+        std::string unsigned_txset;               // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
     };
@@ -638,9 +628,7 @@ struct SWEEP_ALL : RESTRICTED {
         std::list<std::string> tx_blob_list;      // The tx as hex string for every transaction.
         std::list<std::string> tx_metadata_list;  // List of transaction metadata needed to relay
                                                   // the transactions later.
-        std::string multisig_txset;  // The set of signing keys used in a multisig transaction
-                                     // (empty for non-multisig).
-        std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
+        std::string unsigned_txset;               // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
     };
@@ -679,8 +667,6 @@ struct SWEEP_SINGLE : RESTRICTED {
         uint64_t fee;                // The fee paid in atomic units.
         std::string tx_blob;         // The tx as hex string.
         std::string tx_metadata;     // Transaction metadata needed to relay the transaction later.
-        std::string multisig_txset;  // The set of signing keys used in a multisig transaction
-                                     // (empty for non-multisig).
         std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
@@ -1601,14 +1587,6 @@ struct CREATE_WALLET : RPC_COMMAND {
         std::string filename;  // Set the wallet file name.
         std::string password;  // (Optional) Set the password to protect the wallet.
         std::string language;  // Language for your wallets' seed.
-        bool hardware_wallet;  // Create this wallet from a connected hardware wallet.  (`language`
-                               // will be ignored).
-        std::string
-                device_name;  // When `hardware` is true, this specifies the hardware wallet device
-                              // type (currently supported: "Ledger").  If omitted "Ledger" is used.
-        std::optional<std::string>
-                device_label;  // Custom label to write to a `wallet.hwdev.txt`. Can be empty; omit
-                               // the parameter entirely to not write a .hwdev.txt file at all.
 
         void serialize(levin_kv::archive& ar);
     };
@@ -1722,173 +1700,6 @@ struct RESTORE_DETERMINISTIC_WALLET : RPC_COMMAND {
 };
 
 OXEN_RPC_DOC_INTROSPECT
-// Check if a wallet is a multisig one.
-struct IS_MULTISIG : RPC_COMMAND {
-    static constexpr auto names() { return NAMES("is_multisig"); }
-
-    struct request : EMPTY {};
-
-    struct response {
-        bool multisig;       // States if the wallet is multisig.
-        bool ready;          //
-        uint32_t threshold;  // Amount of signature needed to sign a transfer.
-        uint32_t total;      // Total amount of signature in the multisig wallet.
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
-// Prepare a wallet for multisig by generating a multisig string to share with peers.
-struct PREPARE_MULTISIG : RESTRICTED {
-    static constexpr auto names() { return NAMES("prepare_multisig"); }
-
-    struct request : EMPTY {};
-
-    struct response {
-        std::string multisig_info;  // Multisig string to share with peers to create the multisig
-                                    // wallet.
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
-// Make a wallet multisig by importing peers multisig string.
-struct MAKE_MULTISIG : RESTRICTED {
-    static constexpr auto names() { return NAMES("make_multisig"); }
-
-    struct request {
-        std::vector<std::string> multisig_info;  // List of multisig string from peers.
-        uint32_t threshold;    // Amount of signatures needed to sign a transfer. Must be less or
-                               // equal than the amount of signature in `multisig_info`.
-        std::string password;  // Wallet password.
-
-        void serialize(levin_kv::archive& ar);
-    };
-
-    struct response {
-        std::string address;        // Multisig wallet address.
-        std::string multisig_info;  // Multisig string to share with peers to create the multisig
-                                    // wallet (extra step for N-1/N wallets).
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
-// Export multisig info for other participants.
-struct EXPORT_MULTISIG : RESTRICTED {
-    static constexpr auto names() { return NAMES("export_multisig_info"); }
-
-    struct request : EMPTY {};
-
-    struct response {
-        std::string info;  // Multisig info in hex format for other participants.
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
-// Import multisig info from other participants.
-struct IMPORT_MULTISIG : RESTRICTED {
-    static constexpr auto names() { return NAMES("import_multisig_info"); }
-
-    struct request {
-        std::vector<std::string>
-                info;  // List of multisig info in hex format from other participants.
-
-        void serialize(levin_kv::archive& ar);
-    };
-
-    struct response {
-        uint64_t n_outputs;  // Number of outputs signed with those multisig info.
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
-// Turn this wallet into a multisig wallet, extra step for N-1/N wallets.
-struct FINALIZE_MULTISIG : RESTRICTED {
-    static constexpr auto names() { return NAMES("finalize_multisig"); }
-
-    struct request {
-        std::string password;                    // Wallet password.
-        std::vector<std::string> multisig_info;  // List of multisig string from peers.
-
-        void serialize(levin_kv::archive& ar);
-    };
-
-    struct response {
-        std::string address;  // Multisig wallet address.
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
-//
-struct EXCHANGE_MULTISIG_KEYS : RESTRICTED {
-    static constexpr auto names() { return NAMES("exchange_multisig_keys"); }
-
-    struct request {
-        std::string password;                    // Wallet password.
-        std::vector<std::string> multisig_info;  // List of multisig string from peers.
-
-        void serialize(levin_kv::archive& ar);
-    };
-
-    struct response {
-        std::string address;        // Multisig wallet address.
-        std::string multisig_info;  // Multisig string to share with peers to create the multisig
-                                    // wallet.
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
-// Sign a transaction in multisig.
-struct SIGN_MULTISIG : RESTRICTED {
-    static constexpr auto names() { return NAMES("sign_multisig"); }
-
-    struct request {
-        std::string tx_data_hex;  // Multisig transaction in hex format, as returned by transfer
-                                  // under `multisig_txset`.
-
-        void serialize(levin_kv::archive& ar);
-    };
-
-    struct response {
-        std::string tx_data_hex;              // Multisig transaction in hex format.
-        std::list<std::string> tx_hash_list;  // List of transaction Hash.
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
-// Submit a signed multisig transaction.
-struct SUBMIT_MULTISIG : RESTRICTED {
-    static constexpr auto names() { return NAMES("submit_multisig"); }
-
-    struct request {
-        std::string tx_data_hex;  // Multisig transaction in hex format, as returned by
-                                  // sign_multisig under tx_data_hex.
-
-        void serialize(levin_kv::archive& ar);
-    };
-
-    struct response {
-        std::list<std::string> tx_hash_list;  // List of transaction hash.
-
-        void serialize(levin_kv::archive& ar);
-    };
-};
-
-OXEN_RPC_DOC_INTROSPECT
 // Get RPC version Major & Minor integer-format, where Major is the first 16 bits and Minor the last
 // 16 bits.
 struct GET_VERSION : RPC_COMMAND {
@@ -1935,8 +1746,6 @@ struct STAKE : RESTRICTED {
         std::string tx_blob;  // Raw transaction represented as hex string, if get_tx_hex is true.
         std::string tx_metadata;     // Set of transaction metadata needed to relay this transfer
                                      // later, if `get_tx_metadata` is `true`.
-        std::string multisig_txset;  // Set of multisig transactions in the process of being signed
-                                     // (empty for non-multisig).
         std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
@@ -1969,8 +1778,6 @@ struct REGISTER_SERVICE_NODE : RESTRICTED {
         std::string tx_blob;  // Raw transaction represented as hex string, if get_tx_hex is true.
         std::string tx_metadata;     // Set of transaction metadata needed to relay this transfer
                                      // later, if `get_tx_metadata` is `true`.
-        std::string multisig_txset;  // Set of multisig transactions in the process of being signed
-                                     // (empty for non-multisig).
         std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
@@ -2146,8 +1953,6 @@ For more information on updating and signing see the ONS_UPDATE_MAPPING document
         std::string tx_blob;  // Raw transaction represented as hex string, if get_tx_hex is true.
         std::string tx_metadata;     // Set of transaction metadata needed to relay this transfer
                                      // later, if `get_tx_metadata` is `true`.
-        std::string multisig_txset;  // Set of multisig transactions in the process of being signed
-                                     // (empty for non-multisig).
         std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
@@ -2241,8 +2046,6 @@ If signing is performed externally then you must first encrypt the `value` (if b
         std::string tx_blob;  // Raw transaction represented as hex string, if get_tx_hex is true.
         std::string tx_metadata;     // Set of transaction metadata needed to relay this transfer
                                      // later, if `get_tx_metadata` is `true`.
-        std::string multisig_txset;  // Set of multisig transactions in the process of being signed
-                                     // (empty for non-multisig).
         std::string unsigned_txset;  // Set of unsigned tx for cold-signing purposes.
 
         void serialize(levin_kv::archive& ar);
@@ -2487,15 +2290,6 @@ using wallet_rpc_types = tools::type_list<
         CHANGE_WALLET_PASSWORD,
         GENERATE_FROM_KEYS,
         RESTORE_DETERMINISTIC_WALLET,
-        IS_MULTISIG,
-        PREPARE_MULTISIG,
-        MAKE_MULTISIG,
-        EXPORT_MULTISIG,
-        IMPORT_MULTISIG,
-        FINALIZE_MULTISIG,
-        EXCHANGE_MULTISIG_KEYS,
-        SIGN_MULTISIG,
-        SUBMIT_MULTISIG,
         GET_VERSION,
         STAKE,
         REGISTER_SERVICE_NODE,

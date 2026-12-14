@@ -127,7 +127,7 @@ bool gen_rct_tx_validation_base::generate_with_full(std::vector<test_event_entry
     subaddresses[miner_accounts[n].get_keys().m_account_address.m_spend_public_key] = {0,0};
     oxen_construct_tx_params tx_params;
     tx_params.hf_version = cryptonote::hf::hf8;
-    bool r = construct_tx_and_get_tx_key(miner_accounts[n].get_keys(), subaddresses, sources, destinations, cryptonote::tx_destination_entry{}, std::vector<uint8_t>(), rct_txes[n], 0, tx_key, additional_tx_keys, {}, nullptr, tx_params);
+    bool r = construct_tx_and_get_tx_key(miner_accounts[n].get_keys(), subaddresses, sources, destinations, cryptonote::tx_destination_entry{}, std::vector<uint8_t>(), rct_txes[n], 0, tx_key, additional_tx_keys, {}, tx_params);
     if (!r) {
       oxen::log::error(logcat, "failed to construct transaction");
       return false;
@@ -243,7 +243,7 @@ bool gen_rct_tx_validation_base::generate_with_full(std::vector<test_event_entry
   subaddresses[miner_accounts[0].get_keys().m_account_address.m_spend_public_key] = {0,0};
   oxen_construct_tx_params tx_params;
   tx_params.hf_version = cryptonote::hf::hf8;
-  bool r = construct_tx_and_get_tx_key(miner_accounts[0].get_keys(), subaddresses, sources, destinations, cryptonote::tx_destination_entry{}, std::vector<uint8_t>(), tx, 0, tx_key, additional_tx_keys, rct_config, nullptr, tx_params);
+  bool r = construct_tx_and_get_tx_key(miner_accounts[0].get_keys(), subaddresses, sources, destinations, cryptonote::tx_destination_entry{}, std::vector<uint8_t>(), tx, 0, tx_key, additional_tx_keys, rct_config, tx_params);
   if (!r) {
     oxen::log::error(logcat, "failed to construct transaction");
     return false;

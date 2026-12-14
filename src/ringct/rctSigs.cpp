@@ -163,9 +163,6 @@ clsag CLSAG_Gen(
         const keyV& C_nonzero,
         const key& C_offset,
         const unsigned int l,
-        const multisig_kLRki* kLRki,
-        key* mscout,
-        key* mspout,
         hw::device& hwdev) {
     clsag sig;
     size_t n = P.size();  // ring size
@@ -181,14 +178,6 @@ clsag CLSAG_Gen(
         log::error(logcat, "Signing index out of range!");
         throw std::runtime_error{"Signing index out of range!"};
     }
-    if (!((kLRki && mscout) || (!kLRki && !mscout))) {
-        log::error(logcat, "Only one of kLRki/mscout is present");
-        throw std::runtime_error{"Only one of kLRki/mscout is present"};
-    }
-    if (!((mscout && mspout) || !kLRki)) {
-        log::error(logcat, "Multisig pointers are not all present");
-        throw std::runtime_error{"Multisig pointers are not all present"};
-    }
 
     // Key images
     ge_p3 H_p3;
@@ -203,13 +192,7 @@ clsag CLSAG_Gen(
     key aG;
     key aH;
 
-    // Multisig
-    if (kLRki) {
-        sig.I = kLRki->ki;
-        scalarmultKey(D, H, z);
-    } else {
-        hwdev.clsag_prepare(p, z, sig.I, D, H, a, aG, aH);
-    }
+    hwdev.clsag_prepare(p, z, sig.I, D, H, a, aG, aH);
 
     geDsmp I_precomp;
     geDsmp D_precomp;
@@ -262,15 +245,8 @@ clsag CLSAG_Gen(
     c_to_hash[2 * n + 1] = C_offset;
     c_to_hash[2 * n + 2] = message;
 
-    // Multisig data is present
-    if (kLRki) {
-        a = kLRki->k;
-        c_to_hash[2 * n + 3] = kLRki->L;
-        c_to_hash[2 * n + 4] = kLRki->R;
-    } else {
-        c_to_hash[2 * n + 3] = aG;
-        c_to_hash[2 * n + 4] = aH;
-    }
+    c_to_hash[2 * n + 3] = aG;
+    c_to_hash[2 * n + 4] = aH;
     hwdev.clsag_hash(c_to_hash, c);
 
     size_t i;
@@ -322,11 +298,6 @@ clsag CLSAG_Gen(
     hwdev.clsag_sign(c, a, p, z, mu_P, mu_C, sig.s[l]);
     sodium_memzero(&a, sizeof(key));
 
-    if (mscout)
-        *mscout = c;
-    if (mspout)
-        *mspout = mu_P;
-
     return sig;
 }
 
@@ -339,19 +310,7 @@ clsag CLSAG_Gen(
         const keyV& C_nonzero,
         const key& C_offset,
         const unsigned int l) {
-    return CLSAG_Gen(
-            message,
-            P,
-            p,
-            C,
-            z,
-            C_nonzero,
-            C_offset,
-            l,
-            NULL,
-            NULL,
-            NULL,
-            hw::get_device("default"));
+    return CLSAG_Gen(message, P, p, C, z, C_nonzero, C_offset, l, hw::get_device("default"));
 }
 
 // MLSAG signatures
@@ -570,9 +529,6 @@ clsag proveRctCLSAGSimple(
         const ctkey& inSk,
         const key& a,
         const key& Cout,
-        const multisig_kLRki* kLRki,
-        key* mscout,
-        key* mspout,
         unsigned int index,
         hw::device& hwdev) {
     // setup vars
@@ -581,10 +537,6 @@ clsag proveRctCLSAGSimple(
     if (cols < 1) {
         log::error(logcat, "Empty pubs");
         throw std::runtime_error{"Empty pubs"};
-    }
-    if (!((kLRki && mscout) || (!kLRki && !mscout))) {
-        log::error(logcat, "Only one of kLRki/mscout is present");
-        throw std::runtime_error{"Only one of kLRki/mscout is present"};
     }
     keyV tmp(rows + 1);
     keyV sk(rows + 1);
@@ -605,8 +557,7 @@ clsag proveRctCLSAGSimple(
 
     sk[0] = copy(inSk.dest);
     sc_sub(sk[1].bytes, inSk.mask.bytes, a.bytes);
-    clsag result = CLSAG_Gen(
-            message, P, sk[0], C, sk[1], C_nonzero, Cout, index, kLRki, mscout, mspout, hwdev);
+    clsag result = CLSAG_Gen(message, P, sk[0], C, sk[1], C_nonzero, Cout, index, hwdev);
     sodium_memzero(sk.data(), sk.size() * sizeof(key));
     return result;
 }
@@ -903,8 +854,6 @@ rctSig genRctSimple(
         xmr_amount txnFee,
         const ctkeyM& mixRing,
         const keyV& amount_keys,
-        const std::vector<multisig_kLRki>* kLRki,
-        multisig_out* msout,
         const std::vector<unsigned int>& index,
         ctkeyV& outSk,
         const RCTConfig& rct_config,
@@ -939,17 +888,6 @@ rctSig genRctSimple(
             throw std::runtime_error{"Bad index into mixRing"};
         }
     }
-    if (!((kLRki && msout) || (!kLRki && !msout))) {
-        log::error(logcat, "Only one of kLRki/msout is present");
-        throw std::runtime_error{"Only one of kLRki/msout is present"};
-    }
-    if (kLRki && msout) {
-        if (kLRki->size() != inamounts.size()) {
-            log::error(logcat, "Mismatched kLRki/inamounts sizes");
-            throw std::runtime_error{"Mismatched kLRki/inamounts sizes"};
-        }
-    }
-
     if (!(rct_config.range_proof_type != RangeProofType::Borromean &&
           (rct_config.bp_version == 3 || rct_config.bp_version == 0))) {
         auto msg = fmt::format(  // 0 means latest version
@@ -1054,22 +992,9 @@ rctSig genRctSimple(
     DP(pseudoOuts[i]);
 
     key full_message = get_pre_clsag_hash(rv, hwdev);
-    if (msout) {
-        msout->c.resize(inamounts.size());
-        msout->mu_p.resize(inamounts.size());
-    }
     for (i = 0; i < inamounts.size(); i++) {
         rv.p.CLSAGs[i] = proveRctCLSAGSimple(
-                full_message,
-                rv.mixRing[i],
-                inSk[i],
-                a[i],
-                pseudoOuts[i],
-                kLRki ? &(*kLRki)[i] : NULL,
-                msout ? &msout->c[i] : NULL,
-                msout ? &msout->mu_p[i] : NULL,
-                index[i],
-                hwdev);
+                full_message, rv.mixRing[i], inSk[i], a[i], pseudoOuts[i], index[i], hwdev);
     }
     return rv;
 }
@@ -1082,8 +1007,6 @@ rctSig genRctSimple(
         const std::vector<xmr_amount>& inamounts,
         const std::vector<xmr_amount>& outamounts,
         const keyV& amount_keys,
-        const std::vector<multisig_kLRki>* kLRki,
-        multisig_out* msout,
         xmr_amount txnFee,
         unsigned int mixin,
         const RCTConfig& rct_config,
@@ -1106,8 +1029,6 @@ rctSig genRctSimple(
             txnFee,
             mixRing,
             amount_keys,
-            kLRki,
-            msout,
             index,
             outSk,
             rct_config,
@@ -1503,123 +1424,4 @@ xmr_amount decodeRctSimple(const rctSig& rv, const key& sk, unsigned int i, hw::
     return decodeRctSimple(rv, sk, i, mask, hwdev);
 }
 
-bool signMultisigMLSAG(
-        rctSig& rv,
-        const std::vector<unsigned int>& indices,
-        const keyV& k,
-        const multisig_out& msout,
-        const key& secret_key) {
-    if (!tools::equals_any(
-                rv.type,
-                RCTType::Full,
-                RCTType::Simple,
-                RCTType::Bulletproof,
-                RCTType::Bulletproof2)) {
-        log::error(logcat, "unsupported rct type");
-        return false;
-    }
-    if (indices.size() != k.size()) {
-        log::error(logcat, "Mismatched k/indices sizes");
-        return false;
-    }
-    if (k.size() != rv.p.MGs.size()) {
-        log::error(logcat, "Mismatched k/MGs size");
-        return false;
-    }
-    if (k.size() != msout.c.size()) {
-        log::error(logcat, "Mismatched k/msout.c size");
-        return false;
-    }
-    if (!rv.p.CLSAGs.empty()) {
-        log::error(logcat, "CLSAGs not empty for MLSAGs");
-        return false;
-    }
-    if (rv.type == RCTType::Full) {
-        if (rv.p.MGs.size() != 1) {
-            log::error(logcat, "MGs not a single element");
-            return false;
-        }
-    }
-    for (size_t n = 0; n < indices.size(); ++n) {
-        if (indices[n] >= rv.p.MGs[n].ss.size()) {
-            log::error(logcat, "Index out of range");
-            return false;
-        }
-        if (rv.p.MGs[n].ss[indices[n]].empty()) {
-            log::error(logcat, "empty ss line");
-            return false;
-        }
-    }
-
-    // MLSAG: each player contributes a share to the secret-index ss: k - cc*secret_key_share
-    //     cc: msout.c[n], secret_key_share: secret_key
-    for (size_t n = 0; n < indices.size(); ++n) {
-        rct::key diff;
-        sc_mulsub(diff.bytes, msout.c[n].bytes, secret_key.bytes, k[n].bytes);
-        sc_add(rv.p.MGs[n].ss[indices[n]][0].bytes,
-               rv.p.MGs[n].ss[indices[n]][0].bytes,
-               diff.bytes);
-    }
-    return true;
-}
-
-bool signMultisigCLSAG(
-        rctSig& rv,
-        const std::vector<unsigned int>& indices,
-        const keyV& k,
-        const multisig_out& msout,
-        const key& secret_key) {
-    if (rv.type != RCTType::CLSAG) {
-        log::error(logcat, "unsupported rct type");
-        return false;
-    }
-    if (indices.size() != k.size()) {
-        log::error(logcat, "Mismatched k/indices sizes");
-        return false;
-    }
-    if (k.size() != rv.p.CLSAGs.size()) {
-        log::error(logcat, "Mismatched k/CLSAGs size");
-        return false;
-    }
-    if (k.size() != msout.c.size()) {
-        log::error(logcat, "Mismatched k/msout.c size");
-        return false;
-    }
-    if (!rv.p.MGs.empty()) {
-        log::error(logcat, "MGs not empty for CLSAGs");
-        return false;
-    }
-    if (msout.c.size() != msout.mu_p.size()) {
-        log::error(logcat, "Bad mu_p size");
-        return false;
-    }
-    for (size_t n = 0; n < indices.size(); ++n) {
-        if (indices[n] >= rv.p.CLSAGs[n].s.size()) {
-            log::error(logcat, "Index out of range");
-            return false;
-        }
-    }
-
-    // CLSAG: each player contributes a share to the secret-index ss: k - cc*mu_p*secret_key_share
-    // cc: msout.c[n], mu_p, msout.mu_p[n], secret_key_share: secret_key
-    for (size_t n = 0; n < indices.size(); ++n) {
-        rct::key diff, sk;
-        sc_mul(sk.bytes, msout.mu_p[n].bytes, secret_key.bytes);
-        sc_mulsub(diff.bytes, msout.c[n].bytes, sk.bytes, k[n].bytes);
-        sc_add(rv.p.CLSAGs[n].s[indices[n]].bytes, rv.p.CLSAGs[n].s[indices[n]].bytes, diff.bytes);
-    }
-    return true;
-}
-
-bool signMultisig(
-        rctSig& rv,
-        const std::vector<unsigned int>& indices,
-        const keyV& k,
-        const multisig_out& msout,
-        const key& secret_key) {
-    if (rv.type == RCTType::CLSAG)
-        return signMultisigCLSAG(rv, indices, k, msout, secret_key);
-    else
-        return signMultisigMLSAG(rv, indices, k, msout, secret_key);
-}
 }  // namespace rct

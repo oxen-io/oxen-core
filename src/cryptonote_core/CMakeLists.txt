@@ -53,7 +53,6 @@ target_link_libraries(cryptonote_core
     version
     common
     blockchain_db
-    multisig
     ringct
     device
     checkpoints
