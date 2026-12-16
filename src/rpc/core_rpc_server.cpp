@@ -2076,7 +2076,7 @@ void core_rpc_server::invoke(GET_SERVICE_NODE_STATUS& sns, rpc_context) {
                 sn_infos.front().pubkey,
                 *sn_infos.front().info,
                 top_height,
-                nullptr);
+                current_removable_nodes());
     else {
         sns.response["service_node_state"] =
                 json{{"public_ip", m_core.sn_public_ip().to_string()},
@@ -2847,7 +2847,7 @@ void core_rpc_server::invoke(
 void core_rpc_server::invoke(BLS_EXIT_LIQUIDATION_LIST& rpc, rpc_context) {
     rpc.response = json::array();
     using node_t = service_nodes::service_node_list::recently_removed_node;
-    const auto removable = m_core.blockchain.get_removable_nodes();
+    const auto removable = current_removable_nodes();
     m_core.service_node_list.for_each_recently_removed_node(
             [this, &rpc, &removable](const node_t& elem) {
                 rpc.response.push_back(json{
@@ -2867,7 +2867,7 @@ void core_rpc_server::invoke(BLS_EXIT_LIQUIDATION_LIST& rpc, rpc_context) {
                         elem.service_node_pubkey,
                         elem.info,
                         m_core.blockchain.get_tail_id().first,
-                        &removable);
+                        removable);
             });
 }
 //------------------------------------------------------------------------------------------------------------------------------
@@ -3034,6 +3034,31 @@ static void set_if_requested(
         set_if_requested(reqed, dict, std::forward<More>(more)...);
 }
 
+removable_nodes core_rpc_server::current_removable_nodes() const {
+    removable_nodes result{m_core.blockchain.get_current_blockchain_height()};
+    m_core.service_node_list.for_each_recently_removed_node(
+            [&result](const auto& node) { result.add(node); });
+    return result;
+}
+
+void removable_nodes::add(const service_nodes::service_node_list::recently_removed_node& node) {
+    liquidation_heights.emplace(node.service_node_pubkey, node.liquidation_height);
+}
+
+void removable_nodes::set_fields(
+        nlohmann::json& entry,
+        const std::unordered_set<std::string>& reqed,
+        const crypto::public_key& sn_pubkey) const {
+    auto it = liquidation_heights.find(sn_pubkey);
+    set_if_requested(
+            reqed,
+            entry,
+            "is_removable",
+            it != liquidation_heights.end(),
+            "is_liquidatable",
+            it != liquidation_heights.end() && height >= it->second);
+}
+
 void set_bls381_pubkey_fields(
         nlohmann::json& entry,
         json_binary_proxy::fmt format,
@@ -3065,7 +3090,7 @@ void core_rpc_server::fill_sn_response_entry(
         const crypto::public_key& sn_pubkey,
         const service_nodes::service_node_info& info,
         uint64_t top_height,
-        const std::unordered_map<eth::bls_public_key, bool>* removable,
+        const removable_nodes& removable,
         bool oxen10_compat_fields) {
 
     auto binary_format = (is_bt && !oxen10_compat_fields) ? json_binary_proxy::fmt::bt
@@ -3073,26 +3098,9 @@ void core_rpc_server::fill_sn_response_entry(
     json_binary_proxy binary{entry, binary_format};
 
     set_if_requested(reqed, binary, "service_node_pubkey", sn_pubkey);
-    if (info.bls_public_key) {
+    if (info.bls_public_key)
         set_if_requested(reqed, binary, "pubkey_bls", info.bls_public_key);
-        if (removable) {
-            auto it = removable->find(info.bls_public_key);
-            set_if_requested(
-                    reqed,
-                    entry,
-                    "is_removable",
-                    it != removable->end(),
-                    "is_liquidatable",
-                    it != removable->end() && it->second);
-        } else {
-            // No pre-computed removable list, so query it if needed:
-            if (requested(reqed, "is_removable"))
-                entry["is_removable"] = m_core.blockchain.is_node_removable(info.bls_public_key);
-            if (requested(reqed, "is_liquidatable"))
-                entry["is_liquidatable"] =
-                        m_core.blockchain.is_node_liquidatable(info.bls_public_key);
-        }
-    }
+    removable.set_fields(entry, reqed, sn_pubkey);
     set_if_requested(
             reqed,
             entry,
@@ -3430,7 +3438,7 @@ void core_rpc_server::invoke(GET_SERVICE_NODES& sns, rpc_context) {
     }
 
     auto& sn_states = (sns.response["service_node_states"] = json::array());
-    const auto removable = m_core.blockchain.get_removable_nodes();
+    const auto removable = current_removable_nodes();
     for (auto& pubkey_info : sn_infos)
         fill_sn_response_entry(
                 sn_states.emplace_back(json::object()),
@@ -3439,7 +3447,7 @@ void core_rpc_server::invoke(GET_SERVICE_NODES& sns, rpc_context) {
                 pubkey_info.pubkey,
                 *pubkey_info.info,
                 top_height,
-                &removable,
+                removable,
                 sns.request.oxen10_compat_fields);
 }
 
@@ -3512,7 +3520,7 @@ void core_rpc_server::add_event_sn_details(
         bool is_bt,
         std::function<void(const service_nodes::service_node_info&)> extra_call) {
     auto top_height = m_core.blockchain.get_tail_id().first;
-    auto removable = m_core.blockchain.get_removable_nodes();
+    const auto removable = current_removable_nodes();
 
     m_core.service_node_list.if_service_node(pubkey, [&](const auto& sni) {
         if (extra_call)
@@ -3524,7 +3532,7 @@ void core_rpc_server::add_event_sn_details(
                 pubkey,
                 sni,
                 top_height,
-                &removable);
+                removable);
     });
 
     m_core.service_node_list.if_recently_removed_node(pubkey, [&](const auto& rem_info) {
@@ -3545,7 +3553,7 @@ void core_rpc_server::add_event_sn_details(
                 pubkey,
                 rem_info.info,
                 top_height,
-                &removable);
+                removable);
     });
 }
 

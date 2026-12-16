@@ -1228,24 +1228,6 @@ class Blockchain {
         return is_node_removable(sn_pubkey, true);
     }
 
-    /**
-     * @brief Get the sets of nodes that are removable or liquidatable from the L2 contract.
-     *
-     * @return unordered map of removable nodes.  A key being present (regardless of value)
-     * indicates the node is removable; the value being true indicates the node is also
-     * liquidatable.
-     *
-     * This function is effectively an enumerable version of
-     * `is_node_removable`/`is_node_liquidatable`: it returns all nodes in the recently removed
-     * list, plus all nodes that are in the contract but *not* in the current registered service
-     * node list.  See `is_node_removable` and `is_node_liquidatable` for more details on these
-     * conditions.
-     *
-     * TODO: create a batch removal mechanism using this to allow less churn/lower tx fees when
-     * there are multiple liquidatable or removable nodes.
-     */
-    std::unordered_map<eth::bls_public_key, bool> get_removable_nodes() const;
-
   private:
     // The implementation of is_node_removable, for a node named by its BN254 key or by its pubkey.
     template <typename Key>

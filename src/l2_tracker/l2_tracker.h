@@ -399,11 +399,6 @@ class L2Tracker {
     // contract without `allServiceNodeIDsV2()`).
     std::optional<bool> is_in_contract(const crypto::public_key& sn_pubkey) const;
 
-    // Returns all contract node BLS pubkeys, as of the last purge list update.  Note that if the
-    // purge list has not been recently successfully updated, this set will be empty (and so an
-    // empty set should be treated specially, but *not* as a contract-has-no-nodes indicator).
-    std::unordered_set<eth::bls_public_key> all_contract_pubkeys() const;
-
     // Returns true/false for whether we have recently observed the given event from the L2 tracker
     // logs.  This is used for pulse confirmation voting.
     template <typename Event>

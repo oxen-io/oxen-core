@@ -446,6 +446,49 @@ TEST(service_nodes_bls381, dumped_uptime_proofs) {
     EXPECT_FALSE(dumps_uptime_proof(not_raw, false, true));
 }
 
+// The service node RPCs report whether a node that oxend has a record of is removable from the
+// rewards contract (it is in the recently removed list) and liquidatable (it is there, and its
+// liquidation height has been reached), by its service node pubkey, whether or not it has a BN254
+// key.
+TEST(service_nodes_bls381, rpc_removable_fields) {
+    using cryptonote::rpc::removable_nodes;
+    using nlohmann::json;
+    const auto with_bn254 = sequence<crypto::public_key>(0x10);
+    const auto bls381_only = sequence<crypto::public_key>(0x20);
+    const auto registered = sequence<crypto::public_key>(0x30);
+    state_t state = make_state();
+    auto& removed_bn254 = add_removed_node(state, with_bn254);
+    removed_bn254.info.bls_public_key = sequence<eth::bls_public_key>(1);
+    removed_bn254.liquidation_height = 150;
+    auto& removed_bls381 = add_removed_node(state, bls381_only);
+    removed_bls381.info.bls381_public_key = bls381_pubkey(3);
+    removed_bls381.liquidation_height = 200;
+
+    auto fields = [&](uint64_t height,
+                      const crypto::public_key& pubkey,
+                      const std::unordered_set<std::string>& requested = {}) {
+        removable_nodes removable{height};
+        for (const auto& node : state.recently_removed_nodes)
+            removable.add(node);
+        json entry = json::object();
+        removable.set_fields(entry, requested, pubkey);
+        return entry;
+    };
+    const json removable_only{{"is_removable", true}, {"is_liquidatable", false}};
+    const json liquidatable{{"is_removable", true}, {"is_liquidatable", true}};
+    const json neither{{"is_removable", false}, {"is_liquidatable", false}};
+
+    EXPECT_EQ(fields(149, with_bn254), removable_only);
+    EXPECT_EQ(fields(150, with_bn254), liquidatable);
+    EXPECT_EQ(fields(150, bls381_only), removable_only);
+    EXPECT_EQ(fields(199, bls381_only), removable_only);
+    EXPECT_EQ(fields(200, bls381_only), liquidatable);
+    EXPECT_EQ(fields(200, registered), neither);
+
+    // Only the requested fields are set.
+    EXPECT_EQ(fields(200, bls381_only, {"is_liquidatable"}), (json{{"is_liquidatable", true}}));
+}
+
 TEST(service_nodes_bls381, rpc_pubkey_fields) {
     using cryptonote::rpc::set_bls381_pubkey_fields;
     using fmt = tools::json_binary_proxy::fmt;

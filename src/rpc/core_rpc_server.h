@@ -146,6 +146,31 @@ void set_bls381_pubkey_fields(
 // taken from, must have the proofs of those nodes too.
 bool dumps_uptime_proof(const uptime_proof::Proof& proof, bool registered, bool recently_removed);
 
+// The removability of the nodes that oxend has a record of (registered or recently removed), as the
+// service node RPCs report it in `is_removable` and `is_liquidatable`: a node is removable from the
+// rewards contract if it is in the recently removed list, and also liquidatable once the blockchain
+// height has reached its liquidation height.  (Blockchain::is_node_removable also counts a node
+// that is in the contract but unknown to oxend, which has no entry in these RPCs.)
+class removable_nodes {
+  public:
+    // `height` is the current blockchain height: the top block's height plus one.
+    explicit removable_nodes(uint64_t height) : height{height} {}
+
+    // Records a node of the recently removed list.
+    void add(const service_nodes::service_node_list::recently_removed_node& node);
+
+    // Sets `is_removable` and `is_liquidatable`, as requested, in `entry`, the entry of the node
+    // with pubkey `sn_pubkey`.
+    void set_fields(
+            nlohmann::json& entry,
+            const std::unordered_set<std::string>& requested,
+            const crypto::public_key& sn_pubkey) const;
+
+  private:
+    uint64_t height;
+    std::unordered_map<crypto::public_key, uint64_t> liquidation_heights;
+};
+
 // Sets the fields of a BLS12-381 signing response that carry the signature: `message` (the signed
 // bytes), `aggregate_pubkey` and `signature` (each as its uncompressed coordinates, the form the
 // rewards contract takes) and `non_signer_indices`.
@@ -297,8 +322,11 @@ class core_rpc_server {
             const crypto::public_key& sn_pubkey,
             const service_nodes::service_node_info& sn_info,
             uint64_t top_height,
-            const std::unordered_map<eth::bls_public_key, bool>* removable,
+            const removable_nodes& removable,
             bool oxen10_compat_fields = false);
+
+    // Returns the removability of the nodes that oxend has a record of, at the current height.
+    removable_nodes current_removable_nodes() const;
 
     void add_event_sn_info(
             json& entry,
