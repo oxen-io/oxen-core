@@ -262,6 +262,30 @@ inline constexpr std::span<const proof_version> MIN_UPTIME_PROOF_VERSIONS(
     }
 }
 
+// Minimum oxend version accepted in uptime proofs from service nodes that registered at or after
+// the given height.  Nodes registered before that height are not affected (including when they
+// return from a decommission), and only have to satisfy MIN_UPTIME_PROOF_VERSIONS.
+struct new_registration_version {
+    uint64_t registration_height;
+    std::array<uint16_t, 3> oxend;
+};
+
+inline constexpr std::array MIN_NEW_REGISTRATION_VERSIONS_MAINNET = {
+        new_registration_version{2274719 /*Tue, 29 Dec 2026 00:00 UTC (est.)*/, {11, 7, 0}},
+};
+
+// Returns the minimum oxend version required of a service node because of when it registered, or
+// 0.0.0 if there is no such requirement.
+constexpr std::array<uint16_t, 3> min_oxend_version_for_registration(
+        cryptonote::network_type nettype, uint64_t registration_height) {
+    std::array<uint16_t, 3> result{};
+    if (nettype == cryptonote::network_type::MAINNET)
+        for (const auto& min : MIN_NEW_REGISTRATION_VERSIONS_MAINNET)
+            if (registration_height >= min.registration_height && result < min.oxend)
+                result = min.oxend;
+    return result;
+}
+
 using swarm_id_t = uint64_t;
 inline constexpr swarm_id_t UNASSIGNED_SWARM_ID = UINT64_MAX;
 

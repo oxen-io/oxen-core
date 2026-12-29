@@ -529,6 +529,29 @@ TEST(service_nodes, mainnet_unlock_dereg_periods)
   static_assert(conf.BLOCKS_IN(conf.DEREGISTRATION_LOCK_DURATION) == 30 * 720);
 }
 
+TEST(service_nodes, min_oxend_version_for_registration)
+{
+  using cryptonote::network_type;
+  using version = std::array<uint16_t, 3>;
+  constexpr auto& rule = service_nodes::MIN_NEW_REGISTRATION_VERSIONS_MAINNET.back();
+  constexpr auto start = rule.registration_height;
+  auto min_version = service_nodes::min_oxend_version_for_registration;
+
+  // Nodes registered before the start height have no extra requirement
+  EXPECT_EQ(min_version(network_type::MAINNET, 0), version{});
+  EXPECT_EQ(min_version(network_type::MAINNET, start - 1), version{});
+
+  // Nodes registered from the start height on do
+  EXPECT_EQ(min_version(network_type::MAINNET, start), rule.oxend);
+  EXPECT_EQ(min_version(network_type::MAINNET, start + 1'000'000), rule.oxend);
+  EXPECT_LT((version{11, 6, 1}), min_version(network_type::MAINNET, start));
+  EXPECT_FALSE((version{11, 7, 0}) < min_version(network_type::MAINNET, start));
+
+  // Other networks are unaffected
+  EXPECT_EQ(min_version(network_type::TESTNET, start), version{});
+  EXPECT_EQ(min_version(network_type::STAGENET, start), version{});
+}
+
 // A handshake bitset's signature must sign the same bytes on every node of a round.  Nodes from
 // before pulse::bitset_t was widened to 32 bits (such as 11.6.1) sign the bitset as 16 little-endian
 // bits, followed by the top block hash, the 16-bit quorum position and the round; so for rounds

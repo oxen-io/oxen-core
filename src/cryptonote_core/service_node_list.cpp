@@ -6205,6 +6205,20 @@ bool service_node_list::handle_uptime_proof(
         return false;
     }
 
+    if (auto min_ver = min_oxend_version_for_registration(
+                blockchain.nettype(), it->second->registration_height);
+        proof->version < min_ver) {
+        log::debug(
+                logcat,
+                "Rejecting uptime proof from {}: oxend v{}+ is required for service nodes "
+                "registered at height {}; proof contains v{}",
+                proof->pubkey_ed25519,
+                tools::join(".", min_ver),
+                it->second->registration_height,
+                tools::join(".", proof->version));
+        return false;
+    }
+
     auto& iproof = proofs[pubkey];
 
     if (now <= std::chrono::system_clock::from_time_t(iproof.timestamp) +
